@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState, type FormEvent, type Re
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { ArrowLeft, ArrowRight } from 'lucide-react'
-import { accountFetch, connect, selectRehearsal, selectWorkspace, type Identity, type Membership } from '../lib/account'
+import { accountFetch, connect, loginAddress, selectRehearsal, selectWorkspace, type Identity, type Membership } from '../lib/account'
 
 type Account = {
   identity: Identity
@@ -169,7 +169,7 @@ export default function AccountGate({children}: {children: ReactNode}) {
         sessionStorage.removeItem('ff.password-setup')
         navigate('/', {replace:true}); setReset(false)
       } else {
-        const result = await client.auth.signInWithPassword({email:email.trim(), password})
+        const result = await client.auth.signInWithPassword({email:loginAddress(email), password})
         if (result.error) throw result.error
         if (route.pathname === '/auth/callback') navigate('/', {replace:true})
       }
@@ -178,6 +178,7 @@ export default function AccountGate({children}: {children: ReactNode}) {
   }
   async function recover() {
     if (!client || busy) return
+    if (email.trim() && (!email.includes('@') || email.trim().toLowerCase().endsWith('@users.frictionfixer.invalid'))) { setError('For a username account, contact your workspace administrator for help with your password.'); return }
     if (!email.trim()) { setError('Enter your email first.'); return }
     setBusy(true); setError(''); setNotice('')
     try {
@@ -197,7 +198,7 @@ export default function AccountGate({children}: {children: ReactNode}) {
     <h1>{title}</h1>
     {expired && <p role="status">This setup link is unavailable. Enter your email and choose Forgot password to request a fresh link.</p>}
     {(inviting || mode === 'signin') && <form onSubmit={submit} className="ff-auth-fields">
-      {!inviting && <label>Email<input type="email" autoComplete="username" required value={email} onChange={e=>setEmail(e.target.value)}/></label>}
+      {!inviting && <label>Email or username<input type="text" autoCapitalize="none" spellCheck={false} autoComplete="username" required value={email} onChange={e=>setEmail(e.target.value)}/></label>}
       <label>{inviting ? 'New password (12 characters minimum)' : 'Password'}<input type="password" autoComplete={inviting?'new-password':'current-password'} minLength={inviting?12:1} required value={password} onChange={e=>setPassword(e.target.value)}/></label>
       <button disabled={busy} className="ff-primary">{busy ? 'Please wait…' : inviting ? 'Save password' : 'Sign in'} <ArrowRight size={16}/></button>
       {!inviting && <button type="button" disabled={busy} className="ff-back underline" onClick={recover}>Forgot password?</button>}

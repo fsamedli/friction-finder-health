@@ -5,6 +5,10 @@ export type Identity = { user: string; name: string; memberships: Membership[] }
 let client: SupabaseClient | null = null
 let workspace = ''
 let rehearsal = ''
+export function loginAddress(login: string) {
+  const value = login.trim()
+  return value.includes('@') ? value : value.toLowerCase() + '@users.frictionfixer.invalid'
+}
 export function selectRehearsal(id: string) { rehearsal = id }
 export function rehearsalKey(key: string) { return rehearsal ? 'ff.rehearsal.'+rehearsal+'.'+key : key }
 export function connect(url: string, key: string) {

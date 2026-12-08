@@ -4,6 +4,7 @@ import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import './index.css'
 import Welcome from './pages/Welcome'
 
+const AdminJoin = lazy(() => import('./pages/AdminJoin'))
 const AccountGate = lazy(() => import('./components/AccountGate'))
 const App = lazy(() => import('./App'))
 
@@ -11,6 +12,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
       <Routes>
+        <Route path="/join" element={<Suspense fallback={<main role="status">Opening invitation…</main>}><AdminJoin /></Suspense>} />
         <Route path="/welcome" element={<Welcome />} />
         <Route path="/request/demo" element={<Welcome kind="demo" />} />
         <Route path="/request/invitation" element={<Welcome kind="invitation" />} />

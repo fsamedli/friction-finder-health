@@ -9,10 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from api.access_requests import PUBLIC_PATH, router as access_router
+from api.admin_join import JOIN_PATH, router as join_router
 from app import accounts as A
 
 router = APIRouter()
 router.include_router(access_router)
+router.include_router(join_router)
 
 
 @router.get("/api/auth/config")
@@ -29,7 +31,7 @@ def session(request: Request):
 
 async def workspace_access(request, call_next):
     path = request.url.path.rstrip("/")
-    public_intake = path == PUBLIC_PATH and request.method == "POST"
+    public_intake = path in (PUBLIC_PATH, JOIN_PATH) and request.method == "POST"
     if (
         not A.enabled()
         or not path.startswith("/api/")

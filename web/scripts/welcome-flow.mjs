@@ -31,7 +31,7 @@ async function audit(page, label) {
 }
 
 async function signIn(page, address, secret) {
-  await page.getByLabel('Email',{exact:true}).fill(address)
+  await page.getByLabel('Email or username',{exact:true}).fill(address)
   await page.getByLabel('Password',{exact:true}).fill(secret)
   await page.getByRole('button',{name:'Sign in',exact:true}).click()
 }
@@ -143,7 +143,7 @@ try {
   await signOut(contact)
   console.log('First password, changed password, invalid password, profile, sign-in and sign-out passed.')
   await contact.getByRole('link',{name:'Sign in',exact:true}).click()
-  await contact.getByLabel('Email',{exact:true}).fill(visitor)
+  await contact.getByLabel('Email or username',{exact:true}).fill(visitor)
   await contact.route('**/auth/v1/recover*', route => route.fulfill({
     status:403, contentType:'application/json',
     body:JSON.stringify({error_code:'email_address_not_authorized',msg:'Email address not authorized'}),
