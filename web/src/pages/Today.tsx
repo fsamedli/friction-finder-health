@@ -5,6 +5,7 @@ import { dataThrough, longDate, money, monthRange, num, per10, signed } from '..
 import { KPI_SHORT, reviewTone, reviewWord } from '../lib/labels'
 import { PERSONA, useLoad, useStore, visiblePlans } from '../lib/store'
 import { Spark } from '../components/Spark'
+import { useAccount, useCanOpenSettings } from '../components/AccountGate'
 import Journey from '../components/Journey'
 import { Badge, Button, Card, CardHeader, Empty, ErrorState, EvidenceChip, Method, PageSkeleton, Stat, StatusBadge, cx } from '../components/ui'
 
@@ -62,7 +63,7 @@ function PlanRow({ p, r }: { p: Plan; r: Did | null }) {
 /** The first thing a nurse manager sees: one team, why it matters in plain words, one next step. */
 function Focus({ eyebrow, title, chip, lines, action }: { eyebrow: string; title: React.ReactNode; chip: React.ReactNode; lines: React.ReactNode[]; action: React.ReactNode }) {
   return (
-    <Card className="!p-6 sm:!p-8 animate-in" data-demo="focus">
+    <Card className="!border-l-4 !border-l-brand !p-5 sm:!p-7 animate-in" data-demo="focus">
       <div className="eyebrow">{eyebrow}</div>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
         <h2 className="text-[26px] sm:text-[32px] font-semibold tracking-[-0.02em] leading-tight text-fg">{title}</h2>
@@ -77,6 +78,8 @@ function Focus({ eyebrow, title, chip, lines, action }: { eyebrow: string; title
 }
 
 function ManagerToday() {
+  const account = useAccount()
+  const canOpenSettings = useCanOpenSettings()
   const { siteId, asOf, role } = useStore()
   const nav = useNavigate()
   const board = useLoad(() => api.board(siteId, asOf), [siteId, asOf])
@@ -104,7 +107,9 @@ function ManagerToday() {
   const topK = top ? (top.elevated ?? [])[0] : undefined
   const ex = top && topK ? top.excess_by_kpi[topK] : undefined
   const drop = top?.engagement?.biggest_drop
-  const others = [...reds, ...ambers].filter((t) => t !== top)
+  const others = [...reds, ...ambers].filter((t) => reviewReady || t !== top)
+  const focusTeam = reviewReady ? main?.p.team_id : top?.team_id
+  const focusPlan = reviewReady ? main?.p : active.find(({ p }) => p.team_id === focusTeam)?.p
 
   let focus: React.ReactNode
   if (reviewReady && r && main) {
@@ -114,7 +119,6 @@ function ManagerToday() {
         chip={<Badge tone={reviewTone(r.verdict)} dot>{word}</Badge>}
         lines={[
           <>{r.kpi_label}: after the plan the team moved <b className="text-fg">{per10(Math.abs(r.estimate ?? 0))} per 10 people a month {(r.estimate ?? 0) < 0 ? 'lower' : 'higher'}</b> than comparable teams that did not act, over the same months.</>,
-          <>Directional, not causal: something else that changed at the same time could explain it. The follow-up months are synthetic.</>,
           reds.length ? <>{reds.length} team{reds.length > 1 ? 's' : ''} also need{reds.length > 1 ? '' : 's'} attention; see below.</> : <>No team needs attention right now.</>,
         ]}
         action={<>
@@ -134,7 +138,7 @@ function ManagerToday() {
           drop?.significant
             ? <>“{drop.label}” fell <b className="text-fg">{Math.abs(drop.delta).toFixed(2)} points</b> between the two survey waves, after adjusting for who answered.</>
             : <>Engagement did not move beyond normal variation.</>,
-          top.excess_cost > 0 ? <>About <b className="text-fg">{money(top.excess_cost)}</b> of extra operating cost in three months, at the unit costs on Business case.</> : null,
+          top.excess_cost > 0 ? <>About <b className="text-fg">{money(top.excess_cost)}</b> of extra operating cost in three months, at the unit costs in Settings.</> : null,
         ].filter(Boolean) as React.ReactNode[]}
         action={<>
           <Button variant="decide" onClick={() => nav(`/investigate/${top.team_id}`)} icon={<ArrowRight size={16} />}>Review {top.team_name} and decide</Button>
@@ -153,15 +157,18 @@ function ManagerToday() {
     <div>
       <div className="mb-5 animate-in">
         <div className="text-[12.5px] text-fg-mute">{b.site} · {role === 'manager' ? 'your hospital' : 'selected hospital'} · {dataThrough(b.window)}</div>
-        <h1 className="mt-1 text-[24px] sm:text-[26px] font-semibold tracking-[-0.02em] text-fg">Good morning, {PERSONA[role].name.split(' ')[0]}</h1>
+        <h1 className="mt-1 text-[24px] sm:text-[26px] font-semibold tracking-[-0.02em] text-fg">{account ? 'Welcome back' : 'Good morning'}, {(account?.identity.name || PERSONA[role].name).split(' ')[0]}</h1>
       </div>
+      <Journey at="detect" teamId={focusTeam} planId={focusPlan?.id} />
       {focus}
 
-      <div className="mt-5 grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 stagger">
+      <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4">
         <Stat label="Excess operating cost" value={money(b.total_excess)} icon={<DollarSign size={16} />} tone={b.total_excess > 0 ? 'crit' : undefined}
-          sub={<>{monthRange(b.window)} · {money(b.annualized)} a year if it held</>} />
-        <Stat label="What turnover costs this hospital" value={turnover ? money(turnover.cost) : '—'} icon={<Users size={16} />} tone="crit"
-          sub={turnover ? <>{num(turnover.quits)} quits a year × {money(turnover.per)} · NSI 2026 · {num(turnover.staff)} staff · <button onClick={() => nav('/value')} className="underline hover:text-fg">Business case</button></> : 'from the Business case inputs'} />
+          sub={<>{monthRange(b.window)} · observed above comparable-unit expectations, at the unit costs in Settings. <span className="block">{money(b.annualized)} a year only if this excess continues.</span></>} />
+        <Stat label="What turnover costs this hospital" value={turnover ? money(turnover.cost) : '—'} icon={<Users size={16} />}
+          sub={turnover ? <>Estimated annual baseline · {num(turnover.staff)} staff × NSI 2026 turnover rate × {money(turnover.per)} per separation. <span className="block">Context for the hospital, not a plan saving. {canOpenSettings && <button onClick={() => nav('/settings/costs')} className="underline hover:text-fg">Costs and value</button>}</span></> : 'from the unit costs in Settings'} />
+      </div>
+      <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Stat label="Teams needing attention" value={<>{reds.length}<span className="text-fg-faint text-[18px]"> / {b.teams.length}</span></>} icon={<AlertTriangle size={16} />} tone={reds.length ? 'crit' : 'ok'}
           sub={<>{ambers.length} to watch · {b.teams.filter((t) => t.status === 'rolled_up').length} rolled up for privacy</>} />
         <Stat label="Active action plans" value={active.length} icon={<ClipboardList size={16} />} sub="approved by a person" />
@@ -186,7 +193,7 @@ function ManagerToday() {
 
       <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-[1.6fr_1fr]">
         <Card>
-          <CardHeader title="How Today decides what needs attention" sub="The method behind the headline, for anyone who wants it"
+          <CardHeader title="Status key"
             right={<Method>
               Each team's count is compared with what comparable teams' pooled rate predicts for a team its size. Comparable teams are the
               teams on the same shift at every site with 4 or more people, excluding the team itself. A count is flagged only if a Poisson test gives p &lt; {b.rules.ops_p}.
@@ -198,7 +205,6 @@ function ManagerToday() {
             <li className="flex gap-2"><EvidenceChip state="mixed" /> <span>only one of the two moved (watch).</span></li>
             <li className="flex gap-2"><Badge tone="neutral"><Users size={12} /> Rolled up</Badge> <span>teams under {b.rules.min_n} people show no team numbers.</span></li>
           </ul>
-          <div className="mt-5"><Journey at="detect" teamId={top?.team_id ?? main?.p.team_id} planId={main?.p.id} /></div>
         </Card>
         <Card>
           <CardHeader title="Where the excess sits" sub={`${b.site} · ${monthRange(b.window)}`} />
@@ -220,6 +226,7 @@ function ManagerToday() {
 }
 
 function HrToday() {
+  const account = useAccount()
   const { asOf, meta, setSiteId } = useStore()
   const nav = useNavigate()
   const boards = useLoad(() => Promise.all([1, 2, 3].map((s) => api.board(s, asOf))), [asOf])
@@ -233,7 +240,7 @@ function HrToday() {
     <div>
       <div className="mb-5 animate-in">
         <div className="text-[12.5px] text-fg-mute">{meta?.company ?? 'Lanford Health (fictional)'} · all hospitals</div>
-        <h1 className="mt-1 text-[24px] sm:text-[26px] font-semibold tracking-[-0.02em] text-fg">Good morning, Jordan</h1>
+        <h1 className="mt-1 text-[24px] sm:text-[26px] font-semibold tracking-[-0.02em] text-fg">{account ? 'Welcome back' : 'Good morning'}, {(account?.identity.name || PERSONA.hr.name).split(' ')[0]}</h1>
         <p className="mt-1 text-[15px] text-fg-mute max-w-3xl">{reds.length ? <><b className="text-fg">{reds.length} team{reds.length > 1 ? 's' : ''}</b> across {meta?.sites.length ?? 3} sites need attention</> : 'No team is outside normal variation'}; {ambers.length} to watch. Excess operating cost {money(total)} in {monthRange(all[0].window)}.</p>
       </div>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3 stagger">

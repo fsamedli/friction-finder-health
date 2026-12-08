@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import WorkspaceFile from '../components/WorkspaceFile'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ArrowRight, CalendarCheck, Check, ClipboardCheck, Copy, Eye, FileText, Mail, Plus, UserCheck } from 'lucide-react'
 import { api, type ActionStatus, type Plan, type PlanAction } from '../lib/api'
 import { longDate } from '../lib/format'
-import { KPI_SHORT } from '../lib/labels'
 import { useLoad, useStore } from '../lib/store'
 import Useful from '../components/Useful'
 import Journey from '../components/Journey'
@@ -12,24 +12,46 @@ import { Badge, Button, Card, CardHeader, ErrorState, PageHeader, PageSkeleton, 
 /** The Execute step (Prof. Hall, Oct 21): the approved plan as a checklist the nurse manager runs. Each task has a
  *  responsible person, a due date and a status the manager ticks; edits save on blur and are recorded with the time.
  *  Below it, what the system did when the plan was approved: owners assigned, review scheduled, KPI watch set, owner
- *  notices drafted. Nothing is sent by this prototype. */
+ *  notices drafted. Nothing is sent automatically. */
 
 const STATUS: Record<ActionStatus, { label: string; tone: 'neutral' | 'ok' | 'warn' }> = {
   todo: { label: 'Open', tone: 'neutral' }, done: { label: 'Done', tone: 'ok' }, blocked: { label: 'Blocked', tone: 'warn' },
 }
 const input = 'w-full rounded-lg border border-transparent bg-transparent px-2 py-1.5 text-[13.5px] hover:border-border-strong focus:border-border-strong focus:bg-surface focus:outline-none focus:ring-4 focus:ring-brand/10'
 
-function TaskRow({ a, i, planId, onSaved }: { a: PlanAction; i: number; planId: string; onSaved: (p: Plan) => void }) {
+function TaskRow({ a, i, planId, revision, onSaved }: { a: PlanAction; i: number; planId: string; revision?: number; onSaved: (p: Plan) => void }) {
   const [text, setText] = useState(a.text)
   const [owner, setOwner] = useState(a.owner)
   const [due, setDue] = useState(a.due)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
+  const [retryable, setRetryable] = useState(false)
+  type Patch = Partial<Pick<PlanAction, 'text' | 'owner' | 'due' | 'status'>>
+  const pending = useRef<Patch>({})
+  const saving = useRef(false)
   const status: ActionStatus = a.status ?? 'todo'
-  const save = async (body: Partial<Pick<PlanAction, 'text' | 'owner' | 'due' | 'status'>>) => {
-    if (busy || !a.id) return
-    setBusy(true); setErr(null)
-    try { onSaved(await api.patchAction(planId, a.id, body)) } catch (e) { setErr(String((e as Error).message)) } finally { setBusy(false) }
+  const save = async (body: Patch) => {
+    if (!a.id) return
+    if (body.text !== undefined && body.text.trim().length < 3) { setErr('Use at least 3 characters for this task.'); return }
+    if (body.owner !== undefined && !body.owner.trim()) { setErr('Name the responsible person.'); return }
+    if (body.due !== undefined && !body.due) { setErr('Choose a due date.'); return }
+    pending.current = { ...pending.current, ...body }
+    setSaved(false)
+    if (saving.current) return
+    saving.current = true
+    setBusy(true); setErr(null); setRetryable(false)
+    let version=revision
+    try {
+      while (Object.keys(pending.current).length) {
+        const next = pending.current
+        pending.current = {}
+        try { const updated=await api.patchAction(planId, a.id, next, version);version=updated.revision;onSaved(updated) }
+        catch (e) { pending.current = { ...next, ...pending.current }; throw e }
+      }
+      setSaved(true)
+    } catch (e) { setErr(String((e as Error).message)); setRetryable(true) }
+    finally { saving.current = false; setBusy(false) }
   }
   const toggle = () => save({ status: status === 'done' ? 'todo' : 'done' })
   return (
@@ -42,21 +64,22 @@ function TaskRow({ a, i, planId, onSaved }: { a: PlanAction; i: number; planId: 
         {/* the task reads in full on its own line (Prof. Hall: enlarge key information); who, when and status sit under it */}
         <textarea aria-label={`Task ${i + 1}`} value={text} rows={1} onChange={(e) => { setText(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${e.target.scrollHeight}px` }}
           ref={(el) => { if (el) { el.style.height = 'auto'; el.style.height = `${el.scrollHeight}px` } }}
-          onBlur={() => text.trim() !== a.text && text.trim().length >= 3 && save({ text: text.trim() })}
+          onBlur={() => text.trim() !== a.text && save({ text: text.trim() })}
           className={cx(input, 'resize-none overflow-hidden text-[15px] font-medium leading-snug', status === 'done' && 'text-fg-mute line-through decoration-fg-faint')} />
-        <div className="mt-1 grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-[minmax(0,1.4fr)_150px_96px] sm:items-center">
-          <label className="flex min-w-0 items-center gap-2 text-[12px] text-fg-mute"><span className="shrink-0">Responsible</span>
-            <input aria-label={`Task ${i + 1} responsible`} value={owner} onChange={(e) => setOwner(e.target.value)} onBlur={() => owner.trim() !== a.owner && owner.trim() && save({ owner: owner.trim() })}
-              className={cx(input, 'text-fg-soft')} placeholder="Responsible" /></label>
-          <label className="flex items-center gap-2 text-[12px] text-fg-mute"><span className="shrink-0">Due</span>
-            <input aria-label={`Task ${i + 1} due date`} type="date" value={due} onChange={(e) => setDue(e.target.value)} onBlur={() => due !== a.due && due && save({ due })}
+        <div className="mt-2 grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-[minmax(0,1fr)_180px_96px] sm:items-start">
+          <label className="min-w-0 text-[13px] text-fg-mute"><span>Responsible</span>
+            <textarea rows={2} aria-label={`Task ${i + 1} responsible`} value={owner} onChange={(e) => setOwner(e.target.value)} onBlur={() => owner.trim() !== a.owner && save({ owner: owner.trim() })}
+              className={cx(input, 'resize-y text-fg-soft')} placeholder="Responsible" /></label>
+          <label className="min-w-0 text-[13px] text-fg-mute"><span>Due</span>
+            <input aria-label={`Task ${i + 1} due date`} type="date" value={due} onChange={(e) => setDue(e.target.value)} onBlur={() => due !== a.due && save({ due })}
               className={cx(input, 'tnum text-fg-soft')} /></label>
           <div className="flex items-center sm:justify-end">
             <button type="button" onClick={() => save({ status: status === 'blocked' ? 'todo' : 'blocked' })} disabled={busy} title={status === 'blocked' ? 'Unblock' : 'Mark blocked'}
               className="rounded-md focus:outline-none focus-visible:shadow-ring"><Badge tone={STATUS[status].tone} dot>{STATUS[status].label}</Badge></button>
           </div>
         </div>
-        {err && <p role="alert" className="mt-1 text-[12px] text-crit-700">Not saved: {err}</p>}
+        <div role="status" className="mt-1 min-h-5 text-[13px] text-fg-mute">{busy ? 'Saving changes…' : saved ? 'Saved' : a.done_at && status === 'done' ? `Completed ${longDate(a.done_at.slice(0, 10))}` : ''}</div>
+        {err && <div role="alert" className="mt-1 text-[13px] text-crit-700">Not saved: {err}. Your edits are still here. {retryable && <Button variant="secondary" size="sm" onClick={() => save({})}>Retry save</Button>}</div>}
       </div>
     </li>
   )
@@ -73,7 +96,7 @@ function AddTask({ plan, onSaved }: { plan: Plan; onSaved: (p: Plan) => void }) 
   const add = async () => {
     if (busy || text.trim().length < 3) return
     setBusy(true); setErr(null)
-    try { onSaved(await api.addAction(plan.id, { text: text.trim(), owner: owner.trim(), due })); setText(''); setOpen(false) } catch (e) { setErr(String((e as Error).message)) } finally { setBusy(false) }
+    try { onSaved(await api.addAction(plan.id, { text: text.trim(), owner: owner.trim(), due }, plan.revision)); setText(''); setOpen(false) } catch (e) { setErr(String((e as Error).message)) } finally { setBusy(false) }
   }
   const box = 'rounded-lg border border-border-strong bg-surface px-3 py-2 text-[13.5px] focus:outline-none focus:ring-4 focus:ring-brand/10'
   return (
@@ -109,7 +132,7 @@ export default function PlanDetail() {
     const t = setInterval(async () => { n += 1; try { const p = await api.plan(planId); plan.setData(p); if (p.execution?.notices_status !== 'drafting' || n > 20) clearInterval(t) } catch { clearInterval(t) } }, 3000)
     return () => clearInterval(t)
   }, [planId, plan.data?.execution?.notices_status]) // eslint-disable-line react-hooks/exhaustive-deps
-  if (plan.error) return <ErrorState error={plan.error} onRetry={() => window.location.reload()} />
+  if (plan.error) return <div><ErrorState error={plan.error} onRetry={() => window.location.reload()} /><div className="mt-4"><Button variant="secondary" onClick={() => nav('/plans')}>Back to action plans</Button></div></div>
   if (!plan.data) return <PageSkeleton />
   const p = plan.data
   const ex = p.execution
@@ -121,32 +144,31 @@ export default function PlanDetail() {
   const crumbs = <><button onClick={() => nav('/plans')} className="hover:text-fg">Action plans</button><span>/</span><span>{p.team_label}</span></>
   const actions = <>
     <Button variant="primary" onClick={() => nav(`/review/${p.id}`)} icon={<ArrowRight size={15} />}>See if the plan worked</Button>
-    <a href={`/api/report/${p.id}?as_of=${asOf}`} target="_blank" rel="noreferrer"><Button variant="secondary" icon={<FileText size={15} />}>One-page report</Button></a>
+    <WorkspaceFile href={`/api/report/${p.id}?as_of=${asOf}`} target="_blank" rel="noreferrer"><Button variant="secondary" icon={<FileText size={15} />}>Plan report</Button></WorkspaceFile>
   </>
   const bySource = (ex?.assigned ?? []).reduce<Record<string, number>>((m, x) => ({ ...m, [x.source]: (m[x.source] ?? 0) + 1 }), {})
   const sourceWords = Object.entries(bySource).map(([k, v]) => (k === 'manager' ? `${v} chosen by you` : `${v} from the ${k}`)).join(', ')
   return (
     <div>
       <PageHeader crumbs={crumbs}
-        title={<span className="flex flex-wrap items-center gap-3">{p.obstacle || 'Action plan'} {stateBadge}</span>}
-        sub={<>{p.team_label} · focus item {p.focus || p.item} · KPI to watch {KPI_SHORT[p.kpi]} · starts {longDate(p.start)}, review {longDate(p.review)}</>}
+        title={<span className="flex flex-wrap items-center gap-3">{p.team_label} · action plan {stateBadge}</span>}
+        sub={<>{p.obstacle} · starts {longDate(p.start)}, review {longDate(p.review)}</>}
         actions={actions} />
 
       {p.status !== 'approved' && (
         <div className="mb-6"><StateNote kind="insufficient" title="This plan is still a draft">Nothing happens until a person approves it. <button onClick={() => nav(`/investigate/${p.team_id}?focus=act`)} className="underline">Open the draft on the Investigate screen</button>.</StateNote></div>
       )}
 
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1.6fr_1fr]">
+      <div className="grid grid-cols-1 gap-6 2xl:grid-cols-[1.8fr_1fr]">
         <Card>
           <CardHeader title={<span className="flex items-center gap-2"><ClipboardCheck size={17} className="text-fg-mute" /> Checklist</span>}
-            sub="Each task has a responsible person, a due date and a status. Tick a task when it is done; edit any cell and it saves when you leave it."
+            sub="Tick completed tasks. Edits save when you leave a field; the saved status confirms them."
             right={<><Badge tone={done === total && total > 0 ? 'ok' : 'brand'}>{done} of {total} done</Badge><Provenance kind="person" /></>} />
           <div className="mb-2 h-1.5 overflow-hidden rounded-full bg-canvas" role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done} aria-label="Tasks done">
             <div className="h-full rounded-full bg-ok transition-all" style={{ width: `${total ? (done / total) * 100 : 0}%` }} />
           </div>
           <ul className="divide-y divide-border rounded-lg border border-border">
-            {/* keyed on the saved values, so a row remounts with fresh inputs after the server answers; no effect needed */}
-            {p.actions.map((a, i) => <TaskRow key={`${a.id ?? i}|${a.text}|${a.owner}|${a.due}`} a={a} i={i} planId={p.id} onSaved={plan.setData} />)}
+            {p.actions.map((a, i) => <TaskRow key={`${p.id}|${a.id ?? i}`} a={a} i={i} planId={p.id} revision={p.revision} onSaved={plan.setData} />)}
           </ul>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
             {p.status === 'approved' ? <AddTask plan={p} onSaved={plan.setData} /> : <span />}
@@ -175,7 +197,7 @@ export default function PlanDetail() {
                   <li className="flex gap-3"><span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand-50 text-brand-700"><Eye size={14} /></span>
                     <span><b className="text-fg">KPI watch set</b>: {ex.kpi_watch.kpi_label.toLowerCase()} for {ex.kpi_watch.team_label}, {ex.kpi_watch.cadence}, until {longDate(ex.kpi_watch.until)}.</span></li>
                   <li className="flex gap-3"><span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-ai-50 text-ai-700"><Mail size={14} /></span>
-                    <span><b className="text-fg">Owner notices drafted</b>: {ex.notices.length}, below. <b className="text-fg">Nothing is sent by this prototype</b>; you copy each one into email or the staffing system.</span></li>
+                    <span><b className="text-fg">Owner notices drafted</b>: {ex.notices.length}, below. <b className="text-fg">Nothing is sent automatically</b>; you copy each one into email or the staffing system.</span></li>
                 </ul>
               </Card>
               <Card>

@@ -8,7 +8,10 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 OUT="${1:-docs/overnight/v0.9-health/_verify}"; TAG="${2:-gate}"
 mkdir -p "$OUT"
-NOKEY=(env GW_AZURE_OPENAI_KEY= OPENAI_API_KEY=)
+# Some pytest fixtures remove cost overrides. Isolate the entire gate, not only its browser servers.
+GATE_SCRATCH="$(mktemp -d)"
+trap 'rm -rf "$GATE_SCRATCH"' EXIT
+NOKEY=(env GW_AZURE_OPENAI_KEY= OPENAI_API_KEY= FF_CACHE_DIR="$GATE_SCRATCH/cache" FF_APPROVALS_PATH="$GATE_SCRATCH/approvals.jsonl")
 fail=0
 run() {  # name, command...
   local name="$1"; shift

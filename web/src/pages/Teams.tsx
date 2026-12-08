@@ -51,7 +51,7 @@ export default function Teams() {
             largest_item_change: t.engagement?.biggest_drop?.item ?? '', change_pts: t.engagement?.biggest_drop?.delta ?? '', window: monthRange(b.window) }))} />
           <label className="flex h-9 items-center gap-2 rounded-lg border border-border-strong px-2.5 focus-within:ring-4 focus-within:ring-brand/10">
             <Search size={15} className="text-fg-faint" />
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search teams" className="w-40 bg-transparent text-[13px] focus:outline-none" />
+            <input aria-label="Search teams" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search teams" className="w-40 bg-transparent text-[13px] focus:outline-none" />
           </label>
         </div>
         <div className="overflow-x-auto scroll-thin">
@@ -76,7 +76,7 @@ export default function Teams() {
                   <tr key={t.team_id} onClick={() => !locked && nav(`/investigate/${t.team_id}`)}
                     className={cx('border-b border-border last:border-0', locked ? 'bg-canvas/40 text-fg-mute' : 'cursor-pointer hover:bg-canvas/60')}>
                     <td className="px-4 py-3">
-                      <div className="font-medium text-fg">{t.team_name}</div>
+                      {locked ? <div className="font-medium text-fg">{t.team_name}</div> : <button type="button" aria-label={`Investigate ${t.team_name}`} onClick={(e) => { e.stopPropagation(); nav(`/investigate/${t.team_id}`) }} className="rounded text-left font-medium text-fg underline decoration-border-strong underline-offset-4 hover:decoration-fg">{t.team_name}</button>}
                       <div className="text-[12px] text-fg-mute">{t.shift} shift · {t.headcount} people</div>
                     </td>
                     <td className="px-3 py-3"><StatusBadge s={t.status} /></td>

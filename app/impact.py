@@ -31,6 +31,9 @@ import pandas as pd
 import statsmodels.formula.api as smf
 from scipy import stats
 
+from . import accounts as A
+from functools import wraps
+from . import rehearsal
 from .config import CACHE_DIR, DATA_DIR, MIN_N
 
 AS_OF_DETECT = "2026-09-15"   # wave 2 results are in
@@ -62,7 +65,20 @@ SEGMENT = {"establishments": 21037, "employees": 5_797_800,
 
 
 # ---------------------------------------------------------------- data
-@lru_cache(maxsize=1)
+def data_cache(size):
+    def decorate(func):
+        @lru_cache(maxsize=size)
+        def cached(scope, *args, **kwargs):
+            return func(*args, **kwargs)
+        @wraps(func)
+        def wrapped(*args, **kwargs):
+            return cached(A.data_key(), *args, **kwargs)
+        wrapped.cache_clear = cached.cache_clear
+        return wrapped
+    return decorate
+
+
+@data_cache(8)
 def _data():
     ops = pd.read_csv(DATA_DIR / "team_ops_monthly.csv")
     up = upload_path()
@@ -86,12 +102,15 @@ UPLOAD_COLUMNS = ["month", "team_id", "absence_days", "late_doses", "quits", "in
 
 
 def upload_path():
-    return CACHE_DIR / "team_ops_upload.csv"
+    return A.current.get().file if A.current.get() else rehearsal.path(CACHE_DIR / "team_ops_upload.csv")
 
 
 def reload() -> None:
     """Drop cached data and results after an upload or a return to demo data."""
     global _MEMO_GEN
+    if session := rehearsal.current.get():
+        session.revision += 1
+        return
     for f in (_data, _cells, quartile_link, association):
         f.cache_clear()
     with _MEMO_LOCK:
@@ -110,18 +129,21 @@ _MEMO_GEN = 0
 
 
 def _key(*parts) -> tuple:
-    return tuple(json.dumps(x, sort_keys=True, default=str) if isinstance(x, (dict, list)) else x for x in parts)
+    return A.data_key() + tuple(json.dumps(x, sort_keys=True, default=str) if isinstance(x, (dict, list)) else x for x in parts)
 
 
 def _memo(key: tuple, compute):
+    memo = rehearsal.store("memo", _MEMO)
     with _MEMO_LOCK:
-        hit = _MEMO.get(key)
+        hit = memo.get(key)
         gen = _MEMO_GEN
     if hit is None:
         hit = compute()
         with _MEMO_LOCK:
             if gen == _MEMO_GEN:
-                _MEMO[key] = hit
+                if len(memo) >= 1024:
+                    memo.pop(next(iter(memo)))
+                memo[key] = hit
     return copy.deepcopy(hit)
 
 
@@ -168,7 +190,12 @@ def item_labels() -> dict:
 
 def default_costs() -> dict:
     costs = json.loads((DATA_DIR / "unit_costs.json").read_text())
-    override = CACHE_DIR / "costs.json"
+    if ctx := A.current.get():
+        for key,value in ctx.costs.items():
+            if key in costs:
+                costs[key]["value"] = value
+        return costs
+    override = rehearsal.path(CACHE_DIR / "costs.json")
     if override.exists():
         for k, v in json.loads(override.read_text()).items():
             if k in costs:
@@ -332,7 +359,7 @@ def _board(site_id: int, as_of: str, costs: dict) -> dict:
 
 
 # ---------------------------------------------------------------- explain
-@lru_cache(maxsize=None)
+@data_cache(512)
 def _cells(kpi: str, item: str) -> pd.DataFrame:
     """Reportable team-waves: item mean vs the KPI rate in the quarter the wave closed."""
     tw = _data()[4]
@@ -345,7 +372,7 @@ def _cells(kpi: str, item: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-@lru_cache(maxsize=None)
+@data_cache(512)
 def quartile_link(kpi: str, item: str = "grand") -> dict:
     c = _cells(kpi, item).sort_values("x").reset_index(drop=True)
     q = pd.qcut(c["x"].rank(method="first"), 4, labels=[1, 2, 3, 4])
@@ -358,7 +385,7 @@ def quartile_link(kpi: str, item: str = "grand") -> dict:
                  "x_range": [round(float(c[q == k].x.min()), 2), round(float(c[q == k].x.max()), 2)]} for k in (1, 2, 3, 4)]}
 
 
-@lru_cache(maxsize=None)
+@data_cache(512)
 def association(kpi: str, item: str = "grand") -> dict:
     c = _cells(kpi, item)
     if (c.rate > 0).sum() < 10:  # rare events (injuries): most cells are zero, a slope would be meaningless
@@ -422,8 +449,10 @@ def _why(team_id: int, as_of: str, costs: dict) -> dict:
 
 # ---------------------------------------------------------------- act
 def load_plans() -> list[dict]:
+    if A.current.get():
+        return A.load_plans()
     plans = json.loads((DATA_DIR / "plans_seed.json").read_text())
-    path = CACHE_DIR / "plans.jsonl"
+    path = rehearsal.path(CACHE_DIR / "plans.jsonl")
     if path.exists():
         for line in path.read_text().splitlines():
             if line.strip():
@@ -433,8 +462,10 @@ def load_plans() -> list[dict]:
 
 
 def save_plan(plan: dict) -> dict:
+    if A.current.get():
+        return A.save_plan(plan)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    with (CACHE_DIR / "plans.jsonl").open("a") as f:
+    with (rehearsal.path(CACHE_DIR / "plans.jsonl")).open("a") as f:
         f.write(json.dumps(plan) + "\n")
     return plan
 
@@ -621,9 +652,9 @@ def value_of_plan(plan: dict, as_of: str, costs: dict, results: list[dict] | Non
         measured_inputs.append({"label": f'Cost per {KPI_SINGULAR.get(c["kpi"], c["kpi_label"].lower())}', "value": c["unit_cost"], "kind": c["unit_kind"], "source": c["unit_source"]})
     measured_inputs.append({"label": "Time period", "value": "12 months", "source": "Assumption: the two-month effect holds for four quarters"})
     measured_inputs.append({"label": "Unit size", "value": headcount, "source": f"{team_label} headcount (teams.csv)"})
-    measured = {"id": "measured", "kind": "measured", "label": "Measured, this unit, per year", "dollars": measured_total,
+    measured = {"id": "measured", "kind": "measured", "label": "Annualized from measured change", "dollars": measured_total,
                 "low": None, "high": None, "components": components, "excluded": excluded, "inputs": measured_inputs,
-                "sentence": (f'{", ".join(c["kpi_label"].lower() for c in components)}: the established effect, annualised, at the unit cost shown.'
+                "sentence": (f'{", ".join(c["kpi_label"].lower() for c in components)}: estimated value per year if the two-month change holds for a year.'
                              if components else "No established effect yet: every 95% interval includes zero, so nothing is counted here."),
                 "small_because": f"A {headcount}-person unit at {_magnitude(main_cost['value'])} per {KPI_SINGULAR.get(main['kpi'], main['kpi_label'].lower())} "
                                  "stays small by construction; the retention value below is where the money is."}
@@ -671,17 +702,17 @@ def value_of_plan(plan: dict, as_of: str, costs: dict, results: list[dict] | Non
                  "sentence": f"{round(lo_q, 1)} to {round(hi_q, 1)} fewer voluntary separations a year on {headcount} people (to the median, or to the top quartile), "
                              "at the sourced cost per RN separation. Association, not cause: Gallup's gap is correlational and this unit's own follow-up pulse is an assumption."}
 
-    # tier 3: the hospital scenario (the Business case page)
+    # tier 3: the hospital scenario (Settings > Costs and value, v0.11)
     vc = value_case(costs, hospital_headcount)
     hospital = {"id": "hospital", "kind": "scenario", "label": f"At hospital scale ({hospital_headcount:,} staff), per year",
-                "dollars": None, "low": int(vc["low"]), "high": int(vc["high"]), "headcount": hospital_headcount, "link": "/value",
+                "dollars": None, "low": int(vc["low"]), "high": int(vc["high"]), "headcount": hospital_headcount, "link": "/settings/costs",
                 "condition": vc["scenario"],
-                "inputs": [{"label": "Hospital size", "value": hospital_headcount, "source": "Scenario: nursing and support staff per hospital (Business case page slider)"},
+                "inputs": [{"label": "Hospital size", "value": hospital_headcount, "source": "Scenario: nursing and support staff per hospital (Costs and value page slider)"},
                            {"label": "Turnover falls", "value": [0.01, 0.03], "source": "Scenario: 1 point (low) to 3 points (high) of the workforce a year"},
                            {"label": quit_cost["label"], "value": quit_cost["value"], "kind": quit_cost["kind"], "source": quit_cost["source"]},
                            {"label": "One days-away injury avoided", "value": float(costs["injury"]["value"]), "kind": costs["injury"].get("kind"), "source": costs["injury"].get("source", "")},
                            {"label": "Time period", "value": "12 months", "source": "Per hospital per year"}],
-                "sentence": f"The Business case figure for a {hospital_headcount:,}-person hospital: turnover falls 1 to 3 points and one days-away injury is avoided a year."}
+                "sentence": f"The hospital-scale scenario for a {hospital_headcount:,}-person hospital: turnover falls 1 to 3 points and one days-away injury is avoided a year."}
 
     return {"illustrative": True, "illustrative_reason": ILLUSTRATIVE_REASON, "team": {"team_id": team_id, "label": team_label, "headcount": headcount},
             "as_of": as_of, "tiers": [measured, projected, hospital]}

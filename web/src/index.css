@@ -4,14 +4,14 @@
 
 :root { color-scheme: light; }
 html, body, #root { height: 100%; }
-body { background: #F8F7F4; color: #101828; font-family: Geist, "Source Sans 3", system-ui, sans-serif; font-size: 15px; line-height: 1.45; -webkit-font-smoothing: antialiased; font-feature-settings: "ss01" 1; }
+body { background: #F0F6FC; color: #102A49; font-family: Geist, "Source Sans 3", system-ui, sans-serif; font-size: 15px; line-height: 1.45; -webkit-font-smoothing: antialiased; font-feature-settings: "ss01" 1; }
 .tnum { font-variant-numeric: tabular-nums; }
 .label { font-size: 13px; font-weight: 500; color: #667085; }
 .eyebrow { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: #667085; }
 .recharts-cartesian-axis-tick-value { font-family: Geist, system-ui, sans-serif; font-size: 11.5px; fill: #5F6B7C; }
 .recharts-tooltip-wrapper { outline: none; }
 .recharts-surface { overflow: visible; }
-::selection { background: #C9ECE7; }
+::selection { background: #DCECFB; }
 .scroll-thin::-webkit-scrollbar { width: 8px; height: 8px } .scroll-thin::-webkit-scrollbar-thumb { background: #D0D5DD; border-radius: 8px }
 .stagger > * { animation: in .3s ease-out both; }
 .stagger > *:nth-child(2) { animation-delay: .04s } .stagger > *:nth-child(3) { animation-delay: .08s } .stagger > *:nth-child(4) { animation-delay: .12s }
@@ -19,13 +19,14 @@ body { background: #F8F7F4; color: #101828; font-family: Geist, "Source Sans 3",
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
 /* keyboard users always see where they are */
-:focus-visible { outline: 2px solid #0E8A7E; outline-offset: 2px; border-radius: 6px; }
-.bg-side :focus-visible { outline-color: #12A594; }
+:focus-visible { outline: 2px solid #1673C9; outline-offset: 2px; border-radius: 6px; }
+.bg-side :focus-visible { outline-color: #78BAF1; }
 .skip-link { position: absolute; left: -9999px; top: 8px; z-index: 60; }
-.skip-link:focus { left: 8px; background: #101828; color: #fff; padding: 8px 12px; border-radius: 8px; }
+.skip-link:focus { left: 8px; background: #102A49; color: #fff; padding: 8px 12px; border-radius: 8px; }
 
 /* in-page anchors land below the sticky top bar */
 [data-anchor] { scroll-margin-top: 84px; }
+.investigation-workspace [data-anchor] { scroll-margin-top: 144px; }
 .ring-dashed { box-shadow: none; outline: 1px dashed currentColor; outline-offset: -1px; }
 
 /* Guided demo (Oct 27, 2026): while the guide is on a step, the block it talks about gets a soft rust ring.

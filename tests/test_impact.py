@@ -173,7 +173,7 @@ def test_value_hospital_tier_matches_business_case():
     h = v["tiers"][2]
     vc = I.value_case(C, I.HOSPITAL_HEADCOUNT)
     assert (h["low"], h["high"]) == (vc["low"], vc["high"]) and h["low"] >= 10000  # the five-digit figure he asked for
-    assert h["link"] == "/value" and h["headcount"] == I.HOSPITAL_HEADCOUNT
+    assert h["link"] == "/settings/costs" and h["headcount"] == I.HOSPITAL_HEADCOUNT
     assert any(i["label"] == "Hospital size" for i in h["inputs"]) and any(i["label"] == "Time period" for i in h["inputs"])
 
 

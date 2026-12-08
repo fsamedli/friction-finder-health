@@ -28,7 +28,7 @@ export default function Journey({ at, teamId, planId }: { at: Step; teamId?: num
       {STEPS.map((s, i) => {
         const done = i < idx, on = i === idx, target = to[s.id]
         return (
-          <li key={s.id} className="flex items-center gap-1.5">
+          <li key={s.id} aria-current={on ? 'step' : undefined} className="flex items-center gap-1.5">
             <button disabled={!target || on} onClick={() => target && nav(target)} title={s.q}
               className={cx('flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium ring-1 transition-colors',
                 on ? 'bg-fg text-white ring-fg' : done ? 'bg-brand-50 text-brand-700 ring-brand-100 hover:bg-brand-100' : 'bg-surface text-fg-mute ring-border',

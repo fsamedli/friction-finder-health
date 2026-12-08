@@ -1,3 +1,4 @@
+import WorkspaceFile from '../components/WorkspaceFile'
 import { useNavigate } from 'react-router-dom'
 import { CalendarClock, ClipboardCheck, ClipboardList, FileText, HelpCircle, Plus, Timer } from 'lucide-react'
 import { api, type Did, type Plan, type PlanRow, type PlansBoard, type PlanState } from '../lib/api'
@@ -117,7 +118,7 @@ export default function Plans() {
                     <td className="px-3 py-3 text-right" onClick={(e) => e.stopPropagation()}>
                       {p.state !== 'draft' && <span className="inline-flex items-center gap-3 whitespace-nowrap">
                         <button onClick={() => nav(`/review/${p.id}`)} className="text-[12.5px] font-medium text-fg-mute hover:text-fg">Review</button>
-                        <a href={`/api/report/${p.id}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[12.5px] font-medium text-fg-mute hover:text-fg"><FileText size={14} /> Report</a></span>}
+                        <WorkspaceFile href={`/api/report/${p.id}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[12.5px] font-medium text-fg-mute hover:text-fg"><FileText size={14} /> Report</WorkspaceFile></span>}
                     </td>
                   </tr>
                 ))}

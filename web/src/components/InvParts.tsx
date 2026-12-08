@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Code2, X } from 'lucide-react'
 import type { ChartSpec, InvEvidence, TableSpec, TraceStep } from '../lib/api'
 import { Badge, Provenance, cx } from './ui'
@@ -86,19 +87,30 @@ export function SpecTable({ spec }: { spec: TableSpec }) {
 /** A citation: opens the passage, or the SQL and rows behind a number. */
 export function Cite({ id, register }: { id: string; register: InvEvidence[] }) {
   const [open, setOpen] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const el = dialog.current
+    if (!open || !el) return
+    const button = trigger.current
+    el.showModal()
+    return () => { el.close(); button?.focus() }
+  }, [open])
   const e = register.find((x) => x.id === id)
   return (
     <span className="relative inline-flex">
-      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label={`Evidence ${id}${e ? '' : ' (not in the register)'}`}
-        className={cx('rounded px-1.5 py-0.5 font-mono text-[11px] ring-1 ring-inset', e ? 'bg-canvas text-fg-soft ring-border hover:bg-surface hover:text-fg' : 'bg-crit-50 text-crit-700 ring-crit-100')}>{id}</button>
-      {open && (
-        <span className="fixed inset-x-3 bottom-3 z-50 block max-h-[70vh] overflow-y-auto rounded-xl border border-border bg-surface p-4 text-left text-[12.5px] shadow-pop sm:absolute sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-7 sm:w-[440px] scroll-thin">
+      <button ref={trigger} type="button" onClick={() => setOpen((o) => !o)} aria-haspopup="dialog" aria-expanded={open} aria-label={`Evidence ${id}${e ? '' : ' (not in the register)'}`}
+        className={cx('rounded px-2 py-1 font-mono text-[12px] ring-1 ring-inset', e ? 'bg-canvas text-fg-soft ring-border hover:bg-surface hover:text-fg' : 'bg-crit-50 text-crit-700 ring-crit-100')}>{id}</button>
+      {open && createPortal(
+        <dialog ref={dialog} aria-label={`Evidence ${id}`} onCancel={() => setOpen(false)} onClick={(event) => { if (event.target === event.currentTarget) setOpen(false) }} className="m-auto w-[min(640px,calc(100vw-32px))] max-h-[80vh] overflow-y-auto rounded-xl border border-border bg-surface p-5 text-left text-[15px] text-fg shadow-pop backdrop:bg-fg/40 scroll-thin">
+          <div onClick={(event) => event.stopPropagation()}>
           <span className="mb-2 flex items-center justify-between gap-2">
             <span className="flex items-center gap-2"><b className="font-mono text-[12px]">{id}</b>{e && <Provenance kind={e.origin === 'retrieved' ? 'retrieved' : 'computed'} />}{e?.stale && <Badge tone="warn">from an earlier context</Badge>}</span>
-            <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="text-fg-faint hover:text-fg"><X size={14} /></button>
+            <button type="button" onClick={() => setOpen(false)} aria-label="Close evidence" className="flex h-9 w-9 items-center justify-center rounded-lg text-fg-mute hover:bg-canvas hover:text-fg"><X size={18} /></button>
           </span>
           {e ? <EvidenceBody e={e} /> : <span className="text-crit-700">This citation is not in the evidence register.</span>}
-        </span>
+          </div>
+        </dialog>, document.body
       )}
     </span>
   )

@@ -1,3 +1,4 @@
+import WorkspaceFile from '../components/WorkspaceFile'
 import { useRef, useState } from 'react'
 import { CircleDashed, Download, FileSpreadsheet, Lock, RotateCcw, Upload } from 'lucide-react'
 import { api } from '../lib/api'
@@ -27,7 +28,7 @@ function TeamOpsUpload({ onChange }: { onChange: () => void }) {
         right={s?.active ? <Badge tone="info" dot>Your data · {s.rows} team-months</Badge> : <Badge tone="neutral">Demo data</Badge>} />
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" icon={<Upload size={15} />} disabled={busy} onClick={() => file.current?.click()}>{busy ? 'Checking…' : 'Upload CSV'}</Button>
-        <a href="/api/ops-upload/template"><Button variant="secondary" icon={<Download size={15} />}>Template</Button></a>
+        <WorkspaceFile href="/api/ops-upload/template"><Button variant="secondary" icon={<Download size={15} />}>Template</Button></WorkspaceFile>
         {s?.active && <Button variant="ghost" icon={<RotateCcw size={15} />} onClick={clear}>Back to demo data</Button>}
         <input ref={file} type="file" accept=".csv,text/csv" className="hidden" aria-label="Operating records CSV" onChange={(e) => { const f = e.target.files?.[0]; if (f) send(f); e.target.value = '' }} />
       </div>
@@ -56,7 +57,7 @@ export default function DataSources() {
   const templateHref = URL.createObjectURL(new Blob([TEMPLATE], { type: 'text/csv' }))
   return (
     <div>
-      <PageHeader title="Data sources" sub="The hospital owns both halves: the survey export (HR) and its own operating records (eMAR export, timekeeping, HRIS, employee health log). Every operating record is a count at unit, shift or site level; there is no patient-level data in the product by design. In this demo every source is a synthetic CSV; nothing is connected to a live system. In a deployment, Friction Finder runs on the hospital's side and operating data never goes to Gallup."
+      <PageHeader title="Data & feeds" sub="The survey export and the operating feeds this workspace reads. Replace a feed to see the board recompute."
         actions={<Badge tone="info" dot>{src.data.filter((s) => s.status === 'demo_csv').length} sources · synthetic demo files</Badge>} />
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 stagger">
         {src.data.map((s) => (

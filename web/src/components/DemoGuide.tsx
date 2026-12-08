@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowRight, Play, X } from 'lucide-react'
 import { api } from '../lib/api'
@@ -20,7 +20,7 @@ const KEY = 'ff.demo'
 export function useDemo() {
   const read = () => { try { const v = localStorage.getItem(KEY); return v == null ? -1 : Number(v) } catch { return -1 } }
   const [step, setStep] = useState<number>(read)
-  const set = (n: number) => { try { if (n < 0) localStorage.removeItem(KEY); else localStorage.setItem(KEY, String(n)) } catch { /* private mode */ } setStep(n) }
+  const set = useCallback((n: number) => { try { if (n < 0) localStorage.removeItem(KEY); else localStorage.setItem(KEY, String(n)) } catch { /* private mode */ } setStep(n) }, [])
   // guided highlighting: the block each step talks about carries data-demo="focus|explain|act|checklist|money" and index.css rings it
   useEffect(() => {
     if (step >= 0 && step <= LAST) document.body.setAttribute('data-demo-step', String(step))

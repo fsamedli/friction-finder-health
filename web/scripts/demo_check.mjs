@@ -13,9 +13,17 @@ const log = (ok, w, what) => { results.push(`${ok ? 'PASS' : 'FAIL'}  ${w}px  ${
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 for (const width of [1440, 390]) {
-  await fetch(base + '/api/demo', { method: 'DELETE' })
   const ctx = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 } })
-  await ctx.addInitScript(() => { try { localStorage.setItem('ff.asof', '2026-09-15'); localStorage.setItem('ff.role', 'manager'); localStorage.setItem('ff.site', '1'); localStorage.setItem('ff.team', '4'); localStorage.removeItem('ff.demo') } catch {} })
+  const cfg = await (await ctx.request.get(base+'/api/auth/config')).json()
+  const prefix = cfg.rehearsal ? 'ff.rehearsal.'+cfg.rehearsal+'.' : ''
+  await ctx.request.delete(base+'/api/demo')
+  await ctx.addInitScript(prefix => {
+    localStorage.setItem(prefix+'ff.asof','2026-09-15')
+    localStorage.setItem(prefix+'ff.role','manager')
+    localStorage.setItem(prefix+'ff.site','1')
+    localStorage.setItem(prefix+'ff.team','4')
+    localStorage.removeItem('ff.demo')
+  }, prefix)
   const page = await ctx.newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(`page error: ${e.message}`))
@@ -28,6 +36,12 @@ for (const width of [1440, 390]) {
     for (const t of [].concat(texts)) {
       try { await page.getByText(t, { exact: false }).locator('visible=true').first().waitFor({ state: 'visible', timeout }); log(true, width, `${label}: "${t}"`) }
       catch { log(false, width, `${label}: missing "${t}"`) }
+    }
+  }
+  const seeNot = async (label, texts) => {
+    for (const t of [].concat(texts)) {
+      const n = await page.getByText(t, { exact: false }).locator('visible=true').count()
+      log(n === 0, width, `${label}: does not show "${t}"${n ? ` (${n} found)` : ''}`)
     }
   }
   const click = async (label, name) => {
@@ -43,7 +57,8 @@ for (const width of [1440, 390]) {
   await see('Detect', ['Med-Surg Night needs attention', 'Excess operating cost', 'Teams needing attention'])
   await see('Detect numbers', ['81', 'late doses vs', '51'])
   await noOverflow('Detect')
-  await see('Context strip', ['(demo clock)', 'demo CSV, synthetic'])
+  await see('Context strip', ['(demo clock)', 'synthetic demo files'])
+  log((await page.getByRole('button', { name: 'Start demo' }).count()) === 0, width, 'Detect: no Start demo button outside demo mode')
   for (const [from, to] of [['/teams', '/investigate'], ['/teams/4?tab=plan', '/investigate/4'], ['/impact/plan-lanford-med-surg-night', '/review/plan-lanford-med-surg-night'], ['/why/4', '/investigate/4'], ['/proof/plan-lanford-med-surg-night', '/review/plan-lanford-med-surg-night']]) {
     await page.goto(base + from, { waitUntil: 'networkidle' })
     log(new URL(page.url()).pathname === to, width, `Redirect ${from} -> ${to}${new URL(page.url()).pathname === to ? '' : ` (got ${new URL(page.url()).pathname})`}`)
@@ -63,23 +78,23 @@ for (const width of [1440, 390]) {
   await see('Act · approved', ['See if the plan worked', 'Approved', 'Useful?'])
   await noOverflow('Act')
   // ---- Oct 27 round: Execute. The approved plan is a checklist (task, responsible, due, status) with what happened at approval.
-  const approvedPlans = (await (await fetch(base + '/api/plans')).json()).filter((p) => p.team_id === 4 && p.status === 'approved' && p.id !== 'plan-lanford-med-surg-night')
+  const approvedPlans = (await (await ctx.request.get(base + '/api/plans')).json()).filter((p) => p.team_id === 4 && p.status === 'approved' && p.id !== 'plan-lanford-med-surg-night')
   const livePlan = approvedPlans[approvedPlans.length - 1]
   log(!!livePlan && livePlan.actions.every((a) => a.id && a.status === 'todo') && !!livePlan.execution && livePlan.execution.nothing_sent === true, width,
     `Execute · approval recorded owners (${livePlan?.execution?.assigned?.length ?? 0}), review ${livePlan?.execution?.review_scheduled?.date ?? '?'}, KPI watch, ${livePlan?.execution?.notices?.length ?? 0} notices, nothing sent`)
   if (livePlan) {
     const nTasks = livePlan.actions.length   // the plan drafter gives one action; a manager may add more
     await page.goto(base + '/plans/' + livePlan.id, { waitUntil: 'networkidle' })
-    await see('Execute · checklist', ['Checklist', `0 of ${nTasks} done`, 'What happened when you approved', 'Owners assigned', 'Review scheduled', 'KPI watch set', 'Owner notices', 'Nothing is sent by this prototype', 'See if the plan worked', 'Approved', 'Useful?'])
+    await see('Execute · checklist', ['Checklist', `0 of ${nTasks} done`, 'What happened when you approved', 'Owners assigned', 'Review scheduled', 'KPI watch set', 'Owner notices', 'Nothing is sent automatically', 'See if the plan worked', 'Approved', 'Useful?'])
     await noOverflow('Execute')
     try {
       await page.getByRole('checkbox', { name: 'Task 1 done' }).click({ timeout: 10000 })
       await page.getByText(`1 of ${nTasks} done`).first().waitFor({ state: 'visible', timeout: 10000 })
       log(true, width, `Execute · ticked task 1, progress 1 of ${nTasks}`)
     } catch { log(false, width, 'Execute · could not tick task 1') }
-    const planAfter = await (await fetch(base + '/api/plans/' + livePlan.id)).json()
+    const planAfter = await (await ctx.request.get(base + '/api/plans/' + livePlan.id)).json()
     log(planAfter.actions[0].status === 'done' && !!planAfter.actions[0].done_at && planAfter.progress.done === 1, width, 'Execute · tick persisted with a time')
-    const repLive = await (await fetch(base + '/api/report/' + livePlan.id)).text()
+    const repLive = await (await ctx.request.get(base + '/api/report/' + livePlan.id)).text()
     log(repLive.includes('Checklist') && repLive.includes('&#9745;') && repLive.includes('What happened when the plan was approved') && repLive.includes('Nothing is sent'), width, 'Execute · one-page report prints the checklist (ticked task) and the approval record')
     await page.goto(base + '/plans', { waitUntil: 'networkidle' })
     await see('Execute · Action plans', ['Checklist', `1 of ${nTasks} done`])
@@ -90,7 +105,7 @@ for (const width of [1440, 390]) {
   await click('Prove', 'Fast-forward to the review date')
   await see('Review · result', ['Improved', '10.6 per 10 people a month', '95% CI', 'Synthetic data', 'Placebo check', 'inconclusive', 'Directional, not causal', 'two-month follow-up pulse'])
   // Oct 27 round: the money first, in full dollars, with each tier labelled (measured / projection / scenario)
-  await see('Review · worth', ['What it is worth', 'Measured, this unit, per year', 'Projected, this unit, if engagement recovers', 'At hospital scale', '$228,270', 'Illustrative', 'Inputs and assumptions'])
+  await see('Review · worth', ['What it is worth', 'Annualized from measured change', 'Projected, this unit, if engagement recovers', 'At hospital scale', '$228,270', 'Illustrative', 'Inputs and assumptions'])
   await noOverflow('Review')
   await page.goto(base + '/plans', { waitUntil: 'networkidle' })
   await see('Action plans', ['Due reviews', 'Missing follow-ups', 'Inconclusive outcomes', 'Operational measure', 'Success criterion', 'Approved', 'days to review'])
@@ -102,24 +117,41 @@ for (const width of [1440, 390]) {
   await page.goto(base + '/review/plan-pine-hollow-med-surg-day-2', { waitUntil: 'networkidle' })
   await see('Review · revised plan', ['Revised plan', 'first plan', 'came back inconclusive', "See the first plan's review", 'Not ready'])
   await click('Review · revised plan', 'Fast-forward to the review date')
-  await see('Review · revised plan at review', ['Improved', 'Unplanned overtime shifts', 'Measured, this unit, per year'])
+  await see('Review · revised plan at review', ['Improved', 'Unplanned overtime shifts', 'Annualized from measured change'])
   await noOverflow('Review · revised plan')
   await page.goto(base + '/review/plan-pine-hollow-med-surg-day-1', { waitUntil: 'networkidle' })
   await see('Review · first plan', ['Inconclusive', 'Superseded', 'See the revised plan'])
   await noOverflow('Review · first plan')
 
+  // v0.11 pass 1: the Business case and Trust & method pages became Settings pages; /welcome is the product front door
+  await page.goto(base + '/settings/costs', { waitUntil: 'networkidle' })
+  await see('Costs and value', ['Costs and value', 'Worth to one hospital, per year', 'Voluntary turnover, per year', 'Unit costs', 'Sourced'])
+  await noOverflow('Costs and value')
   await page.goto(base + '/value', { waitUntil: 'networkidle' })
-  // the headline dollar figure depends on the hospital unit costs Agent A sources; labels are asserted, the figure is not
-  await see('Business case', ['Voluntary turnover, per year', 'US hospitals', 'Unit costs', 'Pricing hypothesis', 'Sourced'])
-  await noOverflow('Business case')
+  log(page.url().endsWith('/settings/costs'), width, 'Old /value redirects to /settings/costs')
 
-  await page.goto(base + '/trust', { waitUntil: 'networkidle' })
-  await see('Under the hood · quality', ['Trust & method', 'Pass rate by test pack', 'Adversarial', 'Holdout', 'Numbers checked against the evidence'])
-  await click('Under the hood', 'Assumptions')
-  await see('Under the hood · assumptions', ['Minimum n', 'With real data we would need'])
-  await click('Under the hood', 'Architecture')
-  await see('Under the hood · architecture', ['An AI-assisted workflow', 'Why these techniques', 'Farid to confirm'])
-  await noOverflow('Under the hood')
+  await page.goto(base + '/settings/quality', { waitUntil: 'networkidle' })
+  await see('Quality', ['Pass rate by test pack', 'Adversarial', 'Holdout', 'Numbers checked against the evidence'])
+  await noOverflow('Quality')
+
+  await page.goto(base + '/settings/about', { waitUntil: 'networkidle' })
+  await see('About', ['An AI-assisted workflow', 'Minimum n', 'With real data we would need'])
+  await noOverflow('About')
+  await seeNot('About', ['$4,000', 'Pricing benchmark', 'per hospital per month', 'Prof. Hall', 'Keegan'])
+
+  // demo mode: presenter aids appear only after ?demo=1, and ?demo=0 clears them and any leftover tour ring (review, Nov 3)
+  if (width >= 768) {
+    await page.goto(base + '/?demo=1', { waitUntil: 'networkidle' })
+    log((await page.getByRole('button', { name: 'Start demo' }).locator('visible=true').count()) === 1, width, 'Demo mode: ?demo=1 shows Start demo')
+    await page.evaluate(() => localStorage.setItem('ff.demo', '1'))
+    await page.goto(base + '/?demo=0', { waitUntil: 'networkidle' })
+    log((await page.getByRole('button', { name: 'Start demo' }).count()) === 0, width, 'Demo mode: ?demo=0 hides Start demo')
+    log(!(await page.evaluate(() => document.body.hasAttribute('data-demo-step'))), width, 'Demo mode: ?demo=0 clears the tour ring')
+  }
+
+  await page.goto(base + '/welcome', { waitUntil: 'networkidle' })
+  await see('Welcome', ['Turn Workforce Insights Into Action', '$12,000', '$48,000', '$10,000', '$500 per month'])
+  await noOverflow('Welcome')
 
   await page.goto(base + '/ask?view=brief', { waitUntil: 'networkidle' })
   await page.getByPlaceholder("Why did the Lanford night shift's scores drop?").fill("Why did the Lanford Med-Surg Night team's scores drop?")
@@ -127,15 +159,15 @@ for (const width of [1440, 390]) {
   await see('Ask (rules mode)', ['Supported hypothesis', 'numbers checked against the evidence', 'Evidence register', 'How this answer was produced', 'Useful?'], 30000)
   await noOverflow('Ask')
   // a scripted question is served as a labelled prepared answer when data/prepared/answers.json exists
-  const prepared = await (await fetch(base + '/api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: "Why did the Lanford night shift's scores drop and why are doses late?" }) })).json()
+  const prepared = await (await ctx.request.post(base + '/api/ask', {data:{ question: "Why did the Lanford night shift's scores drop and why are doses late?" }})).json()
   if (prepared.prepared) {
     await page.getByRole('button', { name: "Why did the Lanford night shift's scores drop and why are doses late?" }).first().click()
     await see('Ask (prepared)', ['Prepared answer', 'Run live'])
   } else log(true, width, 'Ask (prepared): no prepared answers on this machine; skipped')
 
   // one-page report and CSV export
-  const rep = await (await fetch(base + '/api/report/plan-lanford-med-surg-night')).text()
-  log(rep.includes('What we found') && rep.includes('Did it work?') && rep.includes('Directional, not causal') && rep.includes('&lt; 0.001'), width, 'One-page report: finding, plan, result, caveats')
+  const rep = await (await ctx.request.get(base + '/api/report/plan-lanford-med-surg-night')).text()
+  log(rep.includes('What we found') && rep.includes('Did it work?') && rep.includes('Directional, not causal') && rep.includes('&lt; 0.001'), width, 'Plan report: finding, plan, result, caveats')
   await page.goto(base + '/investigate', { waitUntil: 'networkidle' })
   try {
     const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 8000 }), page.getByRole('button', { name: 'CSV' }).locator('visible=true').first().click()])
@@ -149,7 +181,7 @@ for (const width of [1440, 390]) {
   const good = 'month,team_id,absence_days,late_doses,quits,injuries,overtime_shifts\n' + [6, 7, 8].map((m) => `2026-0${m},4,8,14,0,0,4`).join('\n') + '\n'
   await input.setInputFiles({ name: 'ops.csv', mimeType: 'text/csv', buffer: Buffer.from(good) })
   await see('Upload · good file', ['3 team-months loaded', 'your uploaded operating records'])
-  const b2 = await (await fetch(base + '/api/board?site_id=1&as_of=2026-09-15')).json()
+  const b2 = await (await ctx.request.get(base + '/api/board?site_id=1&as_of=2026-09-15')).json()
   log(b2.teams.find((t) => t.team_name === 'Med-Surg Night')?.status !== 'red', width, 'Upload · board updated (Med-Surg Night no longer flagged with normal late doses)')
   await click('Upload', 'Back to demo data')
   await see('Upload · reset', ['Back to the demo data'])
@@ -165,7 +197,7 @@ for (const width of [1440, 390]) {
   await page.evaluate(() => { try { sessionStorage.clear() } catch {} })
 
   // ---- v0.8: the investigation journey and three scripted investigations, keyless (rules mode)
-  await fetch(base + '/api/demo', { method: 'DELETE' })
+  await ctx.request.delete(base+'/api/demo')
   const invs = []
   const onInv = async (r) => {
     if (!/\/api\/investigate(\/|$)/.test(new URL(r.url()).pathname) || r.status() >= 400) return
@@ -210,6 +242,7 @@ for (const width of [1440, 390]) {
   await click('Journey · Today', 'Review Med-Surg Night and decide')
   await page.waitForURL(/\/investigate\/4/, { timeout: 10000 }).then(() => log(true, width, 'Journey · Today -> Investigate Med-Surg Night')).catch(() => log(false, width, 'Journey · did not reach /investigate/4'))
   await page.waitForLoadState('networkidle')
+  await click('Journey · open questions', 'Ask about this unit')
   const j1 = await askIn('Journey · panel', 'Why is Med-Surg Night flagged?')
   const j2 = await askIn('Journey · follow-up', 'Could staffing explain this?')
   followUp('Journey', j1, j2)
@@ -244,9 +277,9 @@ for (const width of [1440, 390]) {
 
   const uniq = [...new Set(errors)]
   log(uniq.length === 0, width, `no console errors or failed API calls${uniq.length ? ': ' + uniq.slice(0, 3).join(' | ') : ''}`)
+  await ctx.request.delete(base+'/api/demo')
   await ctx.close()
 }
-await fetch(base + '/api/demo', { method: 'DELETE' })
 await browser.close()
 console.log(results.join('\n'))
 console.log(`\n${results.length - failed} passed, ${failed} failed`)

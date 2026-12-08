@@ -10,6 +10,7 @@ Budgets, enforced here: at most 6 tool calls, 8 model requests, 1 retry per fail
 an equivalent repeated tool call is refused. At the limit the answer is built from what was gathered.
 Retrieved text and tool output are data: they never change the tool list, the context or the privacy rules."""
 from __future__ import annotations
+from app import accounts, rehearsal
 
 import re
 import threading
@@ -66,8 +67,9 @@ _LOCK = threading.Lock()
 
 def _gc() -> None:
     now = time.time()
-    for k in [k for k, c in _CONV.items() if now - c.touched > TTL_SECONDS]:
-        _CONV.pop(k, None)
+    conversations = rehearsal.store("conversations", _CONV)
+    for k in [k for k, c in conversations.items() if now - c.touched > TTL_SECONDS]:
+        conversations.pop(k, None)
 
 
 class Run:
@@ -500,16 +502,18 @@ def investigate(question: str, context: dict | None = None, conversation_id: str
     from app import agent as A
     from app import relations as R
     from app import metrics as M
-    _gc()
     with _LOCK:
-        conv = _CONV.get(conversation_id or "")
+        _gc()
+        conversations = rehearsal.store("conversations", _CONV)
+        conv = conversations.get(accounts.private_key(conversation_id or ""))
         if conv is None:
             conv = Conversation(conversation_id or uuid.uuid4().hex[:12], {})
-            _CONV[conv.id] = conv
+            conversations[accounts.private_key(conv.id)] = conv
     conv.touched = time.time()
     inv = inv or new_inv(question, conv.id)
     inv["conversation_id"] = conv.id
-    _INV[inv["id"]] = inv
+    if not accounts.current.get():
+        rehearsal.store("investigations", _INV)[inv["id"]] = inv
     run = Run(inv)
     turn = len(conv.turns) + 1
     conv.turns.append(inv["id"])
@@ -543,6 +547,14 @@ def investigate(question: str, context: dict | None = None, conversation_id: str
             inv.update(status="clarify", message=msg, context=_public_context(ctx))
             run.step("Read the question", "no matching question type", "code", 0.0)
             return _finish(inv, conv, run)
+        if fid == "could_explain":
+            # A chip supplies the function id, but its question still supplies the explanation.
+            # Never silently substitute staffing for an explanation we cannot identify.
+            params = {**classify(question)[1], **params}
+            if params.get("x") not in {"staffing", "who_responded", "site_wide", "hour_band"}:
+                inv.update(status="clarify", message="I cannot identify a supported check for that explanation. Ask about staffing, who responded, a site-wide change, or hour bands.", context=_public_context(ctx))
+                run.step("Read the explanation", "No supported explanation identified; no checks run", "code", 0.0)
+                return _finish(inv, conv, run)
         if params.get("kpi"):
             ctx["kpi"] = params["kpi"]
         if not ctx.get("team_id"):
@@ -795,5 +807,6 @@ def prepared(question: str, ctx: dict, conversation_id: str | None) -> dict | No
     inv = {**hit["investigation"], "id": uuid.uuid4().hex[:10], "prepared": {"generated_at": hit["generated_at"], "model": hit["model"]}}
     if conversation_id:
         inv["conversation_id"] = conversation_id
-    _INV[inv["id"]] = inv
+    if not accounts.current.get():
+        rehearsal.store("investigations", _INV)[inv["id"]] = inv
     return inv

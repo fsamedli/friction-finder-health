@@ -1,7 +1,7 @@
 // Which elements are wider than the viewport? usage: node web/scripts/overflow.mjs <base-url> <route> [clock] [width]
 import { chromium } from 'playwright-core'
 
-const [base = 'http://127.0.0.1:8040', route = '/value', clock = '2026-09-15', w = '1440'] = process.argv.slice(2)
+const [base = 'http://127.0.0.1:8040', route = '/settings/costs', clock = '2026-09-15', w = '1440'] = process.argv.slice(2)
 const width = Number(w)
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const ctx = await browser.newContext({ viewport: { width, height: 900 } })

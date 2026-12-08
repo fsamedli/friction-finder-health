@@ -1,10 +1,21 @@
-import { StrictMode } from 'react'
+import { lazy, StrictMode, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
+import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import './index.css'
-import App from './App'
+import Welcome from './pages/Welcome'
+
+const AccountGate = lazy(() => import('./components/AccountGate'))
+const App = lazy(() => import('./App'))
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <BrowserRouter>
+      <Routes>
+        <Route path="/welcome" element={<Welcome />} />
+        <Route path="/request/demo" element={<Welcome kind="demo" />} />
+        <Route path="/request/invitation" element={<Welcome kind="invitation" />} />
+        <Route path="*" element={<Suspense fallback={<main className="ff-public ff-form-main">Opening Friction Fixer…</main>}><AccountGate><App /></AccountGate></Suspense>} />
+      </Routes>
+    </BrowserRouter>
   </StrictMode>,
 )

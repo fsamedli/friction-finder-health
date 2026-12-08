@@ -1,10 +1,11 @@
+import WorkspaceFile from '../components/WorkspaceFile'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowRight, ClipboardList, ClipboardPlus, FileText, Lock, MessageSquareQuote, Sparkles, UserRound } from 'lucide-react'
 import { api, KPI_ORDER, type AskResult, type EvidenceState, type Investigation, type Kpi, type Plan, type Why } from '../lib/api'
 import { longDate, money, monthRange, num, per10, pval, signed } from '../lib/format'
 import { KPI_SHORT } from '../lib/labels'
-import { DETECT, useLoad, useMedia, useStore, visiblePlans } from '../lib/store'
+import { DETECT, useLoad, useStore, visiblePlans } from '../lib/store'
 import { QUESTION, useInv } from '../lib/inv'
 import { ItemChanges, LinkScatter, QuartileBars, TrendChart } from '../components/charts'
 import { Cites, SpecChart, SpecTable } from '../components/InvParts'
@@ -19,7 +20,7 @@ import {
 
 const Q = [
   { id: 'real', label: 'Is it real?' },
-  { id: 'normal', label: 'Is this normal for teams like ours?' },
+  { id: 'normal', label: 'Is it normal?' },
   { id: 'explain', label: 'What explains it?' },
   { id: 'missing', label: 'What is missing?' },
   { id: 'act', label: 'What do I do?' },
@@ -172,6 +173,7 @@ function useEvidence(w: Why) {
 
 function Drivers({ w }: { w: Why }) {
   const { meta } = useStore()
+  const nav = useNavigate()
   const flagged = KPI_ORDER.filter((k) => w.excess?.[k]?.flagged)
   const best = [...w.links].filter((l) => l.verdict === 'association' && (!flagged.length || flagged.includes(l.kpi))).sort((a, b) => (a.p ?? 1) - (b.p ?? 1))[0]
   const firstDrop = w.item_changes.find((c) => c.delta <= -0.3)?.item ?? 'grand'
@@ -182,8 +184,8 @@ function Drivers({ w }: { w: Why }) {
   return (
     <div className="space-y-5">
       <div>
-        <CardHeader title="Is this bigger than one team?" sub="The same comparison across every reportable team-wave at Lanford Health: does this engagement item move with this KPI?"
-          right={<Badge tone="neutral">Association, not cause</Badge>} />
+        <CardHeader title="Is this bigger than one team?" sub={`The same comparison across every reportable team-wave at ${meta?.company ?? 'the organisation'}: does this engagement item move with this KPI?`}
+          right={<><Badge tone="neutral">Association, not cause</Badge><Button size="sm" variant="ghost" onClick={() => nav('/insights')}>All items</Button></>} />
         <div className="flex flex-wrap gap-2">
           {w.links.map((l) => (
             <button key={l.kpi + l.item} onClick={() => setSel({ kpi: l.kpi, item: l.item })}
@@ -363,7 +365,7 @@ function ActBlock({ w, ev, existing, onSaved, asOf }: { w: Why; ev: AskResult | 
             <div className="mt-4 flex flex-wrap gap-2">
               <Button variant="primary" onClick={() => nav(`/review/${existing.id}`)} icon={<ArrowRight size={15} />}>See if the plan worked</Button>
               <Button variant="secondary" onClick={() => nav(`/plans/${existing.id}`)} icon={<ClipboardList size={15} />}>Open the checklist</Button>
-              <a href={`/api/report/${existing.id}`} target="_blank" rel="noreferrer"><Button variant="secondary" icon={<FileText size={15} />}>One-page report</Button></a>
+              <WorkspaceFile href={`/api/report/${existing.id}?as_of=${asOf}`} target="_blank" rel="noreferrer"><Button variant="secondary" icon={<FileText size={15} />}>Plan report</Button></WorkspaceFile>
             </div>
             <div className="mt-4 border-t border-border pt-3"><Useful target="plan" id={existing.id} /></div>
           </div>
@@ -403,19 +405,24 @@ export default function Investigate() {
   const ev = useEvidence(detect.data ?? ({ team: { site: '', team_name: '' } } as Why))
   const existing = useMemo(() => (plans.data ? visiblePlans(plans.data, asOf) : []).filter((p) => p.team_id === id).slice(-1)[0], [plans.data, id, asOf])
   const ready = !!why.data && !!detect.data
-  const wide = useMedia('(min-width: 1280px)')
+  const [askOpen, setAskOpen] = useState(false)
   const panelCtx = useMemo(() => ({ site_id: why.data?.team.site_id ?? null, team_id: id, as_of: asOf }), [why.data?.team.site_id, id, asOf])
   // the question rail follows the reader: the topmost question block in view is the current one
   const [active, setActive] = useState<string>(focus && Q.some((q) => q.id === focus) ? focus : 'real')
   useEffect(() => {
-    if (!ready || typeof IntersectionObserver === 'undefined') return
+    if (!ready) return
     const els = Q.map((q) => document.getElementById(q.id)).filter(Boolean) as HTMLElement[]
-    const io = new IntersectionObserver((entries) => {
-      const seen = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)
-      if (seen[0]) setActive(seen[0].target.id)
-    }, { rootMargin: '-104px 0px -55% 0px', threshold: 0 })
-    els.forEach((el) => io.observe(el))
-    return () => io.disconnect()
+    let frame = 0
+    const sync = () => {
+      frame = 0
+      const current = els.filter((el) => el.getBoundingClientRect().top <= 168).at(-1) ?? els[0]
+      if (current) setActive(current.id)
+    }
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(sync) }
+    sync()
+    window.addEventListener('scroll', schedule, { passive: true })
+    window.addEventListener('resize', schedule)
+    return () => { cancelAnimationFrame(frame); window.removeEventListener('scroll', schedule); window.removeEventListener('resize', schedule) }
   }, [ready])
   useEffect(() => {
     if (!ready || !focus) return
@@ -442,11 +449,11 @@ export default function Investigate() {
         sub={<>{w.team.shift} shift · {w.team.headcount} people · {monthRange(w.window ?? [])}</>}
         actions={existing
           ? <><Button variant="secondary" onClick={() => nav(`/plans/${existing.id}`)} icon={<ClipboardList size={15} />}>Checklist</Button><Button variant="primary" onClick={() => nav(`/review/${existing.id}`)} icon={<ArrowRight size={15} />}>See if the plan worked</Button></>
-          : <Button variant="decide" onClick={() => document.getElementById('act')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} icon={<ClipboardPlus size={15} />}>Draft a plan</Button>} />
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_400px]">
+          : <Button variant="decide" onClick={() => document.getElementById('act')?.scrollIntoView({ block: 'start' })} icon={<ClipboardPlus size={15} />}>Draft a plan</Button>} />
+      <div className="investigation-workspace">
         <div className="min-w-0">
-          <nav aria-label="Questions on this page" className="sticky top-16 z-20 -mx-4 mb-5 border-b border-border bg-canvas/90 px-4 py-2 backdrop-blur lg:-mx-8 lg:px-8 xl:mx-0 xl:rounded-xl xl:border xl:px-2">
-            <ol className="flex flex-wrap gap-2">
+          <nav aria-label="Questions on this page" className="sticky top-16 z-20 mb-5 rounded-xl border border-border bg-canvas/95 p-3 backdrop-blur overflow-x-auto scroll-thin">
+            <ol className="flex gap-2">
               {Q.map((q, i) => {
                 const on = active === q.id
                 return (
@@ -458,24 +465,19 @@ export default function Investigate() {
                   </li>
                 )
               })}
-              {!wide && <li className="shrink-0"><a href="#ask" className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[13px] font-medium text-ai-700 ring-1 ring-ai-100 hover:bg-surface"><Sparkles size={12} /> Ask</a></li>}
+              <li className="shrink-0 ml-auto"><button type="button" aria-expanded={askOpen} aria-controls="ask" onClick={() => { setAskOpen(!askOpen); if (!askOpen) setTimeout(() => document.getElementById('ask')?.scrollIntoView({ block: 'start' }), 0) }} className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium text-ai-700 ring-1 ring-ai-100 hover:bg-surface"><Sparkles size={14} />{askOpen ? 'Close questions' : 'Ask about this unit'}</button></li>
             </ol>
           </nav>
           <div className="space-y-6">
+            <div id="ask" data-anchor hidden={!askOpen}><InvestigationPanel initial={panelCtx} /></div>
             <RealBlock w={w} ev={ev.r} />
             <NormalBlock w={detect.data} asOf={asOf} />
             <ExplainBlock w={detect.data} asOf={asOf} ev={ev} />
             <MissingBlock w={detect.data} asOf={asOf} />
             <ActBlock w={detect.data} ev={ev.r} existing={existing} asOf={asOf} onSaved={(p) => { plans.setData([...(plans.data ?? []), p]); nav(`/plans/${p.id}`) }} />
-            {!wide && <div id="ask" data-anchor><InvestigationPanel initial={panelCtx} /></div>}
             <Journey at={existing ? 'act' : 'explain'} teamId={w.team.team_id} planId={existing?.id} />
           </div>
         </div>
-        {wide && (
-          <aside aria-label="Investigation panel" className="min-w-0">
-            <div className="sticky top-20 max-h-[calc(100vh-6rem)] overflow-y-auto scroll-thin pb-4"><InvestigationPanel initial={panelCtx} /></div>
-          </aside>
-        )}
       </div>
     </div>
   )

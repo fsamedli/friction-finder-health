@@ -1,3 +1,5 @@
+import { rehearsalKey } from './account'
+import { useAccount } from '../components/AccountGate'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, type ManagerFunction, type Meta, type Plan } from './api'
 
@@ -19,10 +21,11 @@ interface Ctx {
   teamId: number; setTeamId: (n: number) => void
   role: Role; setRole: (r: Role) => void
 }
-export type Role = 'manager' | 'hr'
+export type Role = 'manager' | 'hr' | 'admin'
 export const PERSONA: Record<Role, { name: string; title: string; initials: string }> = {
   manager: { name: 'Hana Mensah', title: 'Nurse Manager, Med-Surg Night · Lanford', initials: 'HM' },  // team 4's manager in teams.csv (Oct 27: names deduped)
   hr: { name: 'Jordan Ellis', title: 'Director, People Analytics · all sites', initials: 'JE' },
+  admin: { name: 'Priya Natarajan', title: 'Workspace admin · data, costs, quality', initials: 'PN' },  // v0.11 pass 1: sees Settings
 }
 const C = createContext<Ctx | null>(null)
 
@@ -30,19 +33,25 @@ const read = (k: string, d: string) => { try { return localStorage.getItem(k) ??
 const write = (k: string, v: string) => { try { localStorage.setItem(k, v) } catch { /* private mode */ } }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
+  const account=useAccount()
+  const prefix=account ? account.identity.user+'.'+account.member.id+'.' : rehearsalKey('')
   const [meta, setMeta] = useState<Meta | null>(null)
-  const [siteId, setSite] = useState(Number(read('ff.site', '1')))
-  const [asOf, setAs] = useState(read('ff.asof', DETECT))
-  const [teamId, setTeam] = useState(Number(read('ff.team', '4')))
-  const [role, setRoleS] = useState<Role>((read('ff.role', 'manager') as Role))
+  const [siteId, setSite] = useState(Number(read(prefix+'ff.site', '1')))
+  const [asOf, setAs] = useState(read(prefix+'ff.asof', DETECT))
+  const [teamId, setTeam] = useState(() => {
+    const fallback = account?.member.teams[0] ?? 4
+    const saved = Number(read(prefix+'ff.team', String(fallback)))
+    return account?.member.role === 'manager' && !account.member.teams.includes(saved) ? fallback : saved
+  })
+  const [role, setRoleS] = useState<Role>((read(prefix+'ff.role', 'manager') as Role))
   useEffect(() => { api.meta().then(setMeta).catch(() => setMeta(null)) }, [])
   return (
     <C.Provider value={{
       meta,
-      siteId, setSiteId: (n) => { setSite(n); write('ff.site', String(n)) },
-      asOf, setAsOf: (d) => { setAs(d); write('ff.asof', d) },
-      teamId, setTeamId: (n) => { setTeam(n); write('ff.team', String(n)) },
-      role, setRole: (r) => { setRoleS(r); write('ff.role', r) },
+      siteId, setSiteId: (n) => { setSite(n); write(prefix+'ff.site', String(n)) },
+      asOf, setAsOf: (d) => { setAs(d); write(prefix+'ff.asof', d) },
+      teamId, setTeamId: (n) => { setTeam(n); write(prefix+'ff.team', String(n)) },
+      role: account?.member.role ?? role, setRole: (r) => { setRoleS(r); write(prefix+'ff.role', r) },
     }}>{children}</C.Provider>
   )
 }

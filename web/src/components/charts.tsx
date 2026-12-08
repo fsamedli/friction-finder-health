@@ -5,7 +5,7 @@ import {
 import type { Assoc, ItemChange, Quartile } from '../lib/api'
 import { month } from '../lib/format'
 
-export const C = { brand: '#0E8A7E', brandSoft: '#C9ECE7', crit: '#D92D20', critSoft: '#FEE4E2', grey: '#98A2B3', grid: '#EEECE7', fg: '#101828', mute: '#667085' }
+export const C = { brand: '#1673C9', brandSoft: '#DCECFB', crit: '#D92D20', critSoft: '#FEE4E2', grey: '#98A2B3', grid: '#DFE9F2', fg: '#102A49', mute: '#667085' }
 const axis = { tickLine: false, axisLine: false, tick: { fill: C.mute, fontSize: 11.5 } }
 
 function Tip({ active, payload, label, unit }: { active?: boolean; payload?: { name: string; value: number; color: string }[]; label?: string; unit?: string }) {

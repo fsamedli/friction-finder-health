@@ -1,0 +1,60 @@
+{
+  "name": "Friction Fixer",
+  "tagline": "Turn Workforce Insights Into Action",
+  "one_line": "Connect engagement-survey signals with operating counts, investigate the obstacle, and run an owned action plan. Explore the working Lanford Health demo with synthetic data.",
+  "steps": [
+    {
+      "title": "Find",
+      "text": "See which nursing unit needs attention and the operating cost behind the signal. The demo uses synthetic survey and operating records."
+    },
+    {
+      "title": "Investigate",
+      "text": "Five questions, answered with evidence and citations: is it real, is it normal, what explains it, what is missing, what do we do."
+    },
+    {
+      "title": "Act and review",
+      "text": "A checklist with owners and due dates, approved by a person, then compared with similar teams that did not act."
+    }
+  ],
+  "tiers": [
+    {
+      "name": "90-day pilot",
+      "price": "$12,000",
+      "period": "for two teams",
+      "includes": [
+        "One survey export and one operational feed",
+        "Three training sessions",
+        "An agreed baseline and a final review"
+      ]
+    },
+    {
+      "name": "Annual workspace",
+      "price": "$48,000",
+      "period": "per workspace per year, billed monthly",
+      "includes": [
+        "Up to 300 covered employees",
+        "Two operational feeds",
+        "Agreed manager access"
+      ]
+    },
+    {
+      "name": "Rollout onboarding",
+      "price": "$10,000",
+      "period": "one time when the pilot converts to an annual workspace",
+      "includes": [
+        "Map the second feed and validate the baseline",
+        "Configure access controls and metric definitions",
+        "Train managers for rollout"
+      ]
+    }
+  ],
+  "pricing_note": "Proposed commercial terms from the team’s business plan, second pitch and five-year base case. Buyer validation is pending.",
+  "cta": {
+    "label": "Open the Lanford Health workspace",
+    "to": "/"
+  },
+  "footer": "Demo workspace: a fictional organisation with synthetic data.",
+  "pricing_lead": "Start with two teams and one operational question. If the pilot succeeds, continue with an annual workspace.",
+  "open_label": "Open app",
+  "additional_feed": "Each additional operational feed is $500 per month. Setup is scoped separately."
+}

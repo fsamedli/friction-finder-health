@@ -18,6 +18,9 @@ def clean_costs():
 def test_meta():
     m = c.get("/api/meta").json()
     assert len(m["sites"]) == 3 and len(m["as_of_presets"]) == 2 and m["min_n"] == 4
+    # v0.11 pass 1: workspace identity comes from data/workspace.json, not a literal in the API
+    assert m["company"] == "Lanford Health" and m["fictional"] is True
+    assert m["user_title"] == "Nurse manager" and m["site_word"] == "hospital" and m["unit_word"] == "nursing unit"
 
 
 def test_board_ok():
@@ -209,8 +212,14 @@ def test_plan_result_carries_value_tiers():
     assert c.get(f"/api/plans/{pid}/result", params={"as_of": "2026-10-15"}).json()["value"] is None
 
 
-def test_value_endpoint_has_benchmarks_field():
+def test_value_endpoint_has_no_pricing_fields():
+    # v0.11 pass 1 (Nov 3, 2026): prices and vendor benchmarks left the product for the deck; /welcome shows the tiers
     v = c.get("/api/value", params={"headcount": 300}).json()
-    assert "benchmarks" in v and v["low"] == 228270 and v["high"] == 588810
-    assert v["benchmarks"] is None or isinstance(v["benchmarks"], list)
-    assert v["benchmarks"] or v["benchmarks_note"]
+    assert v["low"] == 228270 and v["high"] == 588810
+    assert "benchmarks" not in v and "pricing" not in v and "benchmarks_note" not in v
+
+
+def test_assumptions_carry_no_pricing_row():
+    rows = c.get("/api/assumptions").json()["rows"]
+    assert all(r["k"] != "Pricing benchmark" for r in rows)
+    assert not any("$4,000" in str(r) or "pricing" in str(r).lower() or "per hospital per month" in str(r) for r in rows)  # "External benchmark" (Gallup norms) is a data row, not a price

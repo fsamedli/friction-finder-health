@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
 
-from app import config, llm
+from app import config, llm, rehearsal
 from app.db import DB
 from app.retrieval import Retriever
 
@@ -1304,7 +1304,7 @@ def _plan_actions_llm(result: Result, a: Assessment, focus: str, focus_label: st
 
 def report_markdown(result: Result, plan_: ActionPlan | None) -> str:
     b, a = result.brief, result.assessment
-    lines = [f"# Friction Finder evidence brief", f"**Question:** {result.question}", "",
+    lines = [f"# Friction Fixer evidence brief", f"**Question:** {result.question}", "",
              f"**Verdict (computed):** {a.label if a else 'n/a'}", "",
              f"**Likely obstacle:** {b.obstacle}" if b else "", ""]
     if b:
@@ -1366,10 +1366,10 @@ def report_html(result: Result, plan_: ActionPlan | None) -> str:
     @media print{body{margin:10px auto}}"""
     def li(items):
         return "".join(f"<li>{_h.escape(str(i.get('claim')))} <span class='ev'>[{', '.join(i.get('evidence_ids', []))}]</span></li>" for i in items) or "<li class='small'>none</li>"
-    parts = [f"<!doctype html><html><head><meta charset='utf-8'><title>Friction Finder brief</title><style>{css}</style></head><body>",
+    parts = [f"<!doctype html><html><head><meta charset='utf-8'><title>Friction Fixer brief</title><style>{css}</style></head><body>",
              "<span class='tag'>SYNTHETIC DATA</span><span class='tag mid'>FICTIONAL COMPANY</span>"
              f"<span class='tag grey'>{'MODEL-WRITTEN TEXT' if b and b.mode == 'llm' else 'TEMPLATED TEXT'}</span>",
-             f"<h1>Friction Finder evidence brief</h1><div class='small'>Question: {_h.escape(result.question)} &middot; generated {datetime.now().strftime('%Y-%m-%d %H:%M')}</div>",
+             f"<h1>Friction Fixer evidence brief</h1><div class='small'>Question: {_h.escape(result.question)} &middot; generated {datetime.now().strftime('%Y-%m-%d %H:%M')}</div>",
              f"<div class='verdict'>Verdict (computed by code): {_h.escape(a.label if a else 'n/a')}</div>"]
     if b:
         parts += [f"<h2>Likely obstacle <span class='tag grey'>generated</span></h2><p>{_h.escape(b.obstacle)}</p>",
@@ -1415,16 +1415,16 @@ def approve(result: Result, decision: str, note: str = "", who: str = "reviewer"
            "brief_mode": result.brief.mode if result.brief else None,
            "brief": asdict(result.brief) if result.brief else None,
            "evidence_ids": [e.id for e in result.evidence]}
-    with open(config.APPROVALS_PATH, "a") as f:
+    with open(rehearsal.path(config.APPROVALS_PATH), "a") as f:
         f.write(json.dumps(rec) + "\n")
     return rec
 
 
 def review_log() -> list[dict]:
-    if not config.APPROVALS_PATH.exists():
+    if not rehearsal.path(config.APPROVALS_PATH).exists():
         return []
     out = []
-    for line in open(config.APPROVALS_PATH):
+    for line in open(rehearsal.path(config.APPROVALS_PATH)):
         try:
             out.append(json.loads(line))
         except json.JSONDecodeError:
@@ -1644,7 +1644,7 @@ def regenerate_actions(obstacle: str, team: dict, manager_name: str, owners: dic
 # ----------------------------------------------------------------------------- ask about this brief (grounded follow-up chat)
 
 HOW_IT_WORKS = (
-    "HOW THE TOOL WORKS. Friction Finder is one workflow with five fixed steps, then a person decides. "
+    "HOW THE TOOL WORKS. Friction Fixer is one workflow with five fixed steps, then a person decides. "
     "1 Scope: the model reads the question into a fixed schema (site, team, items, intent); names are checked against the tables; unknown sites or data we do not have are declined. "
     f"2 Analyze: SQL over views that hide teams under n={config.MIN_N}; Python computes changes, rates, staffing ratios, and the who-responded adjustment. "
     "3 Retrieve: comments and procedures are found by similarity (embeddings) and quoted verbatim; comment themes are counted in code. "
@@ -1718,7 +1718,7 @@ def chat_answer(question: str, result: Result | None, plan_: ActionPlan | None =
         return _chat_fallback(question, ctx)
     allowed = _numbers_in(ctx)
     hist = "\n".join(f"{m['role']}: {m['content']}" for m in (history or [])[-6:])
-    system = ("You answer a manager's follow-up questions about an evidence brief and about how the Friction Finder tool works. "
+    system = ("You answer a manager's follow-up questions about an evidence brief and about how the Friction Fixer tool works. "
               "Use ONLY the CONTEXT. If the context does not contain the answer, say that it is not on screen and what would be needed. "
               "Never introduce a number that is not in the context. Never claim a cause; say 'supported hypothesis'. "
               "Cite evidence ids in square brackets when you use them. Plain language for a manager, at most 120 words, no headings. "

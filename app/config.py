@@ -6,6 +6,7 @@ Model names are Azure *deployment* names for that resource."""
 from __future__ import annotations
 
 import os
+from contextvars import ContextVar
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -25,8 +26,11 @@ def api_key() -> str | None:
     return None
 
 
+rules_only = ContextVar("ff_rules_only", default=False)
+
+
 def has_key() -> bool:
-    return api_key() is not None
+    return not rules_only.get() and api_key() is not None
 
 
 def azure_endpoint() -> str:

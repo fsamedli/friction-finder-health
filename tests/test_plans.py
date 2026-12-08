@@ -207,3 +207,21 @@ def test_regenerate_actions_from_the_edited_obstacle():
     assert c.post("/api/plans/regenerate", json={"team_id": 4, "obstacle": "Handover", "kpi": "nope", "start": "2026-09-21"}).status_code == 422
     seeded = {x["id"] for x in json.loads((config.DATA_DIR / "plans_seed.json").read_text())}
     assert len([p for p in I.load_plans() if p["id"] not in seeded]) == 0
+
+
+def test_report_carries_annualization_and_cost_sources(scratch):
+    """A manager can keep the assumptions with the dollars instead of losing them in the export."""
+    from fastapi.testclient import TestClient
+    from api.main import app
+    client = TestClient(app)
+    pid = 'plan-lanford-med-surg-night'
+    result = client.get(f'/api/plans/{pid}/result', params={'as_of': '2026-11-30'}).json()
+    report = client.get(f'/api/report/{pid}', params={'as_of': '2026-11-30'}).text
+    assert 'Annualized from measured change' in report
+    assert 'if the two-month change holds for a year' in report
+    for tier in result['value']['tiers']:
+        for i in tier['inputs']:
+            if i.get('kind') in ('sourced', 'client_entered'):
+                assert f"${i['value']:,.0f}" in report
+                assert ('client-entered, fictional' if i['kind'] == 'client_entered' else i['source'].split(',')[0]) in report
+    assert 'Plan owner:' in report and 'Success criterion:' in report

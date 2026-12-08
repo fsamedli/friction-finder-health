@@ -5,7 +5,7 @@ services:
     name: friction-finder-health
     runtime: docker
     plan: free
-    healthCheckPath: /api/meta
+    healthCheckPath: /healthz
     envVars:
       - key: OPENAI_API_KEY        # GW-provided Azure OpenAI key; entered in the Render dashboard, never committed
         sync: false

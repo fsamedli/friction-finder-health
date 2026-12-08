@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from app import config
+from app import config, rehearsal
 
 
 class LLMUnavailable(Exception):
@@ -17,9 +17,13 @@ _client = None
 
 def client():
     global _client
+    if not config.has_key():
+        raise LLMUnavailable("Model access is unavailable in this mode.")
+    if session := rehearsal.current.get():
+        if session.model_requests >= 30:
+            raise LLMUnavailable("This rehearsal has used its model allowance.")
+        session.model_requests += 1
     if _client is None:
-        if not config.has_key():
-            raise LLMUnavailable("No API key in .env")
         if config.is_azure():
             from openai import AzureOpenAI
             _client = AzureOpenAI(api_key=config.api_key(), azure_endpoint=config.azure_endpoint(),

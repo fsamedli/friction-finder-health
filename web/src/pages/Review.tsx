@@ -1,3 +1,4 @@
+import WorkspaceFile from '../components/WorkspaceFile'
 import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { CalendarClock, CheckCircle2, ClipboardList, FastForward, FileText, RotateCcw } from 'lucide-react'
 import { api, type Did } from '../lib/api'
@@ -5,6 +6,7 @@ import { longDate, month, num, per10, signed } from '../lib/format'
 import { reviewTone, reviewWord } from '../lib/labels'
 import { REVIEW, SEED_PLAN, useLoad, useStore, visiblePlans } from '../lib/store'
 import { DidChart } from '../components/charts'
+import { useCanOpenSettings } from '../components/AccountGate'
 import Journey from '../components/Journey'
 import ValueTiers from '../components/ValueTiers'
 import { Badge, Button, Card, CardHeader, CsvButton, ErrorState, Method, PageHeader, PageSkeleton, Provenance, Stat, StateNote } from '../components/ui'
@@ -41,8 +43,6 @@ function Limits() {
       <CardHeader title="Read this before acting on it" sub="What this review can and cannot say" />
       <ul className="space-y-2 text-[13.5px] text-fg-soft">
         <li className="flex gap-2"><span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-fg-faint" /><span><b className="text-fg">Directional, not causal.</b> Something else that changed at the same time could explain the result; the plan owner should confirm what else changed.</span></li>
-        <li className="flex gap-2"><span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-fg-faint" /><span><b className="text-fg">Synthetic follow-up data.</b> Lanford Health is fictional and the months after the plan started are synthetic, planted so the method can be shown.</span></li>
-        <li className="flex gap-2"><span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-fg-faint" /><span><b className="text-fg">Assumption for a pilot:</b> a two-month follow-up pulse survey on the plan's focus item would show whether engagement moved too. It is not in the demo data, so this review judges the operating number only, and the retention value above is a projection until the pulse confirms it.</span></li>
         <li className="flex gap-2"><span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-fg-faint" /><span>One team that acted, compared with a handful of teams that did not. Rare events (quits, injuries) need a longer window than two months.</span></li>
       </ul>
     </Card>
@@ -50,6 +50,7 @@ function Limits() {
 }
 
 export default function Review() {
+  const canOpenSettings = useCanOpenSettings()
   const { planId } = useParams()
   const { asOf, setAsOf } = useStore()
   const nav = useNavigate()
@@ -64,7 +65,7 @@ export default function Review() {
     const latest = plans.data ? visiblePlans(plans.data, asOf).slice(-1)[0] : undefined
     return plans.data ? <Navigate to={`/review/${latest?.id ?? SEED_PLAN}`} replace /> : <PageSkeleton />
   }
-  if (res.error) return <ErrorState error={res.error} onRetry={() => window.location.reload()} />
+  if (res.error) return <div><ErrorState error={res.error} onRetry={() => window.location.reload()} /><div className="mt-4"><Button variant="secondary" onClick={() => nav('/plans')}>Back to action plans</Button></div></div>
   if (!res.data || !plans.data) return <PageSkeleton />
   const r = res.data
   const p = plans.data.find((x) => x.id === planId)
@@ -72,8 +73,8 @@ export default function Review() {
   const checklist = <Button variant="secondary" icon={<ClipboardList size={15} />} onClick={() => nav(`/plans/${planId}`)}>Open the checklist</Button>
   const actions = <>
     {checklist}
-    <a href={`/api/report/${planId}?as_of=${asOf}`} target="_blank" rel="noreferrer"><Button variant="primary" icon={<FileText size={15} />}>One-page report</Button></a>
-    <a href={`/api/report/${planId}?as_of=${asOf}&download=true`} className="text-[12.5px] font-medium text-fg-mute hover:text-fg underline">Download</a>
+    <WorkspaceFile href={`/api/report/${planId}?as_of=${asOf}`} target="_blank" rel="noreferrer"><Button variant="primary" icon={<FileText size={15} />}>Plan report</Button></WorkspaceFile>
+    <WorkspaceFile href={`/api/report/${planId}?as_of=${asOf}&download=true`} className="text-[12.5px] font-medium text-fg-mute hover:text-fg underline">Download</WorkspaceFile>
   </>
   const firstPlan = p?.revised_from ? plans.data.find((x) => x.id === p.revised_from) : undefined
   const nextPlan = p?.superseded_by ? plans.data.find((x) => x.id === p.superseded_by) : undefined
@@ -107,7 +108,7 @@ export default function Review() {
           <p className="text-fg-mute">until the review on {longDate(r.review)}</p>
           <p className="mx-auto mt-3 max-w-lg text-[13.5px] text-fg-soft">Not ready: on the review date, {r.kpi_label.toLowerCase()} for this team before and after the plan are compared with similar teams that did not act. Until then the checklist is where the plan is run.</p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3"><Button variant="primary" icon={<FastForward size={15} />} onClick={() => setAsOf(REVIEW)}>Fast-forward to the review date</Button>{checklist}</div>
-          <p className="mt-3 text-[12px] text-fg-faint">Demo clock: moves the workspace to Nov 30, 2026. Follow-up months are synthetic.</p>
+          <p className="mt-3 text-[12px] text-fg-faint">Fast-forwards the demo clock to Nov 30, 2026.</p>
         </Card>
         <div className="mt-6"><Limits /></div>
         <div className="mt-6"><Journey at="prove" teamId={p?.team_id} planId={planId} /></div>
@@ -149,7 +150,7 @@ export default function Review() {
       {improved && (
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-ok-100 bg-ok-50 px-5 py-4">
           <p className="flex items-center gap-2 text-[14px] text-ok-700"><CheckCircle2 size={17} /> Your decision: keep the new routine, tell the team what changed because of their survey answers, and check again at the next wave.</p>
-          <div className="flex flex-wrap gap-2">{checklist}<Button variant="secondary" onClick={() => nav('/value')}>What is this worth across hospitals?</Button></div>
+          <div className="flex flex-wrap gap-2">{checklist}{canOpenSettings && <Button variant="secondary" onClick={() => nav('/settings/costs')}>What is this worth across hospitals?</Button>}</div>
         </div>
       )}
 

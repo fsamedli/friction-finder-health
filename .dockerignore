@@ -11,3 +11,8 @@ approvals.jsonl
 feedback.jsonl
 study.jsonl
 docs/overnight
+
+.local
+.superpowers
+supabase/.temp
+supabase/.branches

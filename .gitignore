@@ -9,3 +9,9 @@ web/node_modules/
 web/dist/
 feedback.jsonl
 study.jsonl
+
+.local/
+
+supabase/.temp/
+
+supabase/.branches/

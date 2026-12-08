@@ -1,3 +1,4 @@
+import { accountFetch } from './account'
 // Typed client for api/main.py. Every number on screen comes from one of these calls.
 
 export type Kpi = 'absence_days' | 'late_doses' | 'quits' | 'injuries' | 'overtime_shifts'
@@ -5,6 +6,11 @@ export const KPI_ORDER: Kpi[] = ['late_doses', 'absence_days', 'quits', 'injurie
 
 export interface Meta {
   company: string
+  fictional: boolean
+  industry: string
+  user_title: string   // 'Nurse manager'
+  unit_word: string    // 'nursing unit'
+  site_word: string    // 'hospital'
   sites: { site_id: number; site_name: string }[]
   as_of_presets: { value: string; label: string; hint: string }[]
   kpis: Record<Kpi, string>
@@ -64,6 +70,7 @@ export interface Execution {
 }
 export interface Progress { done: number; total: number }
 export interface Plan {
+  revision?: number
   id: string; team_id: number; item: string; kpi: Kpi; obstacle: string; focus: string
   actions: PlanAction[]; start: string; review: string; status: string; note: string; team_label?: string
   // v0.8 (all optional; the seeded plan and v0.7 plans do not have them)
@@ -137,6 +144,7 @@ export interface PlanDraft {
 export interface InvAnswer {
   conclusion: string; evidence_state: EvidenceState; evidence_ids: string[]
   competing: { text: string; evidence_state: EvidenceState; evidence_ids: string[] } | null
+  external?: { text: string; evidence_state: EvidenceState; evidence_ids: string[] } | null
   next_step: { kind: 'action' | 'gather'; text: string; owner: string } | null
   hypotheses?: Hypothesis[]; chart?: ChartSpec | null; table?: TableSpec | null
   plan_draft?: PlanDraft | null; review?: Did | null; gaps?: Gap[]; questions?: { items: string[]; source: string } | null
@@ -176,7 +184,7 @@ export interface Quality {
 export interface Source { id: string; name: string; vendor: string; owner: string; status: 'demo_csv' | 'not_connected'; method: string; rows: number; detail: string; last: string | null }
 
 async function j<T>(url: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(url, init)
+  const r = await accountFetch(url, init)
   if (!r.ok) {
     let msg = `${r.status}`
     try { msg = (await r.json()).detail ?? msg } catch { /* not JSON */ }
@@ -211,7 +219,7 @@ export const api = {
   opsUpload: () => j<{ active: boolean; rows?: number; teams?: number; months?: string[] }>('/api/ops-upload'),
   opsUploadSend: async (file: File) => {
     const f = new FormData(); f.append('file', file)
-    const r = await fetch('/api/ops-upload', { method: 'POST', body: f })
+    const r = await accountFetch('/api/ops-upload', { method: 'POST', body: f })
     const body = await r.json().catch(() => ({}))
     if (!r.ok) throw Object.assign(new Error('upload rejected'), { problems: (body?.detail?.problems ?? [typeof body?.detail === 'string' ? body.detail : 'Upload failed']) as string[] })
     return body as { active: boolean; rows: number; teams: number; months: string[]; message: string }
@@ -230,10 +238,10 @@ export const api = {
   planCheck: (team_id: number, kpi: Kpi, start: string) => j<{ existing: Plan[]; explanation: string }>('/api/plans/check' + q({ team_id, kpi, start })),
   // Oct 27 round: the plan as a checklist the manager runs, and the edit-and-regenerate half of the loop
   plan: (id: string) => j<Plan>(`/api/plans/${id}`),
-  patchAction: (id: string, actionId: string, body: Partial<Pick<PlanAction, 'text' | 'owner' | 'due' | 'status'>>) =>
-    j<Plan>(`/api/plans/${id}/actions/${actionId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-  addAction: (id: string, body: { text: string; owner: string; due: string }) =>
-    j<Plan>(`/api/plans/${id}/actions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  patchAction: (id: string, actionId: string, body: Partial<Pick<PlanAction, 'text' | 'owner' | 'due' | 'status'>>, revision?: number) =>
+    j<Plan>(`/api/plans/${id}/actions/${actionId}${revision ? '?expected_revision='+revision : ''}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  addAction: (id: string, body: { text: string; owner: string; due: string }, revision?: number) =>
+    j<Plan>(`/api/plans/${id}/actions${revision ? '?expected_revision='+revision : ''}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   regenerate: (body: { team_id: number; obstacle: string; kpi: Kpi; start: string }) =>
     j<{ actions: PlanAction[]; owner: string; theme: string; mode: 'model' | 'rules'; notes: string[] }>('/api/plans/regenerate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   approvePlan: (id: string, body: { request_id: string; edits: { field: string; from: string; to: string }[] }) =>

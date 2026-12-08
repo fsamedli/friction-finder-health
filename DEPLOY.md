@@ -3,7 +3,15 @@
 One Docker image: builds the React app, generates the synthetic data, serves everything from FastAPI
 (`Dockerfile`). Nothing in the image needs a key; the GW Azure OpenAI key is an environment variable at the host.
 
-## Render free tier (one click, about 10 minutes to first boot)
+## Public Friction Fixer workspace
+
+The production entrance is https://friction-finder-health.onrender.com/. Guests land on the welcome page. Invited members sign in at `/signin`. Workspace administrators use **Account menu → Invitations and requests** to create a private, one-time link. Each recipient opens their own link and chooses a password.
+
+The Render account service uses `FF_ACCOUNT_MODE=supabase`, the restricted `FF_DATABASE_URL`, `FF_SUPABASE_URL`, `FF_SUPABASE_PUBLISHABLE_KEY`, `FF_SUPABASE_ADMIN_KEY`, `FF_INTAKE_WORKSPACE_ID` and the HTTPS `FF_AUTH_CALLBACK` ending in `/auth/callback`. Configure these in Render's environment settings. Supabase Auth permits this exact callback. The service health check is `/healthz`.
+
+The optional `FF_REHEARSAL_URL` points to a separate disposable sample. Its server uses `FF_ACCOUNT_MODE=demo` and `FF_REHEARSAL_SESSIONS=1` with synthetic fixtures and prepared answers.
+
+## Hosting a separate rehearsal on Render
 
 1. Open <https://render.com/deploy?repo=https://github.com/fsamedli/friction-finder-health> and sign in with GitHub.
    Render reads `render.yaml` (a Blueprint) and proposes one free web service named `friction-finder-health`.

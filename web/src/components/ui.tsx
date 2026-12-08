@@ -73,7 +73,7 @@ export function Button({ children, onClick, variant = 'primary', size = 'md', di
 }) {
   const v = {
     primary: 'bg-fg text-white hover:bg-fg-soft shadow-xs',
-    decide: 'bg-act text-white hover:bg-act-700 shadow-xs',  // rust: a person decides (approve, create a plan)
+    decide: 'bg-brand text-white hover:bg-brand-700 shadow-xs',
     secondary: 'bg-surface text-fg-soft border border-border-strong hover:bg-canvas shadow-xs',
     ghost: 'text-fg-soft hover:bg-canvas',
     danger: 'bg-surface text-crit-700 border border-crit-100 hover:bg-crit-50',
@@ -93,7 +93,7 @@ export function Stat({ label, value, delta, sub, tone, icon }: { label: string; 
     <Card className="!p-4">
       <div className="flex items-center justify-between"><span className="label">{label}</span>{icon && <span className="text-fg-faint">{icon}</span>}</div>
       <div className={cx('mt-2 text-[32px] font-semibold tracking-[-0.02em] tnum leading-none', c)}>{value}</div>
-      <div className="mt-2 flex items-center gap-2 text-[13px] text-fg-mute">{delta}{sub}</div>
+      <div className="mt-2 text-[13px] leading-relaxed text-fg-mute">{delta}{sub}</div>
     </Card>
   )
 }

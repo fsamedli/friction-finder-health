@@ -1,4 +1,4 @@
-"""Friction Finder v0.6 API. Serves the React app from web/dist and a small set of typed endpoints.
+"""Friction Fixer v0.6 API. Serves the React app from web/dist and a small set of typed endpoints.
 
 The endpoints double as the tool set for the later tool-using "Ask" assistant: each one is a
 deterministic function the model can call, and every number on screen comes from one of them.
@@ -25,14 +25,27 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import agent, config
+from api.account_routes import router as account_router, workspace_access
+from app import accounts as A
+from functools import lru_cache
+from psycopg.types.json import Jsonb
+from app import agent, config, rehearsal
 from app import impact as I
 from app.db import DB
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "web" / "dist"
 
-app = FastAPI(title="Friction Finder", version="0.6")
+app = FastAPI(title="Friction Fixer", version="0.6")
+app.middleware("http")(workspace_access)
+app.middleware("http")(rehearsal.isolate)
+app.include_router(account_router)
+
+@app.get("/healthz", include_in_schema=False)
+def health():
+    A.public_config()
+    return {"status": "ok"}
+
 
 _state: dict = {"db": None, "retriever": None, "results": {}}
 
@@ -62,13 +75,41 @@ def _warm() -> None:
     threading.Thread(target=work, daemon=True, name="warm").start()
 
 
+@lru_cache(maxsize=8)
+def _workspace_db(scope):
+    return DB()
+
+
+@lru_cache(maxsize=8)
+def _workspace_retriever(scope):
+    from app.retrieval import Retriever
+    return Retriever(_workspace_db(scope))
+
+
 def _db() -> DB:
+    if session := rehearsal.current.get():
+        if "db" not in session.stores:
+            session.stores["db"] = DB()
+        elif session.stores.get("db_revision") != session.revision:
+            session.stores["db"].sync_team_ops()
+        session.stores["db_revision"] = session.revision
+        return session.stores["db"]
+    if A.current.get():
+        return _workspace_db(A.data_key())
     if _state["db"] is None:
         _state["db"] = DB()
     return _state["db"]
 
 
 def _retriever():
+    if session := rehearsal.current.get():
+        db = _db()
+        if "retriever" not in session.stores:
+            from app.retrieval import Retriever
+            session.stores["retriever"] = Retriever(db)
+        return session.stores["retriever"]
+    if A.current.get():
+        return _workspace_retriever(A.data_key())
     if _state["retriever"] is None:  # lazy: building the index may call the embeddings API
         from app.retrieval import Retriever
         _state["retriever"] = Retriever(_db())
@@ -106,10 +147,22 @@ def _check_as_of(as_of: str) -> str:
 
 
 # ------------------------------------------------------------------ meta
+_WORKSPACE: dict | None = None
+
+
+def workspace() -> dict:
+    """Workspace identity (v0.11 pass 1): company, industry and the words the UI uses for the user, the unit and the
+    site. Read once from data/workspace.json; the pack grows from here in pass 2."""
+    global _WORKSPACE
+    if _WORKSPACE is None:
+        _WORKSPACE = json.loads((ROOT / "data" / "workspace.json").read_text())
+    return _WORKSPACE
+
+
 @app.get("/api/meta")
 def meta():
     sites = pd.read_csv(config.DATA_DIR / "sites.csv")
-    return {"company": "Lanford Health (fictional)",
+    return {**workspace(), **({"company":A.current.get().name} if A.current.get() else {}),
             "sites": sites.to_dict("records"),
             "as_of_presets": [{"value": I.AS_OF_DETECT, "label": "Sept 15, 2026", "hint": "Wave 2 results are in"},
                               {"value": I.AS_OF_REVIEW, "label": "Nov 30, 2026", "hint": "Plan review date"}],
@@ -155,6 +208,7 @@ class Action(BaseModel):
 
 
 class PlanIn(BaseModel):
+    draft_revision: int | None = Field(default=None,ge=0)
     team_id: int
     item: str
     kpi: str = "late_doses"
@@ -221,10 +275,15 @@ def create_plan(p: PlanIn):
     with an explanation instead of a second copy (a 200, so a double click is never an error)."""
     if p.kpi not in I.KPIS:
         raise HTTPException(422, "unknown kpi")
-    start = date.fromisoformat(p.start)
-    with _plan_lock:
+    A.require_writer(p.team_id)
+    if A.current.get() and p.team_id not in {r["team_id"] for r in _team_labels()}:
+        raise HTTPException(422,"Unknown team.")
+    start = date.fromisoformat(_check_as_of(p.start))
+    if p.review:
+        _check_as_of(p.review)
+    with _plan_lock, A.plan_write():
         if p.request_id:
-            prior = next((x for x in I.load_plans() if x.get("request_id") == p.request_id), None)
+            prior = next((x for x in I.load_plans() if x.get("request_id") == p.request_id and (not A.current.get() or x.get("created_by")==str(A.current.get().user))), None)
             if prior:
                 return {**prior, "duplicate": True, "explanation": "This approval was already recorded (same request); no second plan was created."}
         if p.status == "approved":
@@ -232,7 +291,7 @@ def create_plan(p: PlanIn):
             if same:
                 x = same[-1]
                 return {**x, "duplicate": True, "explanation": f"An approved plan already covers this team and KPI from {x['start']} to {x['review']} ({x['id']}); no second plan was created."}
-        plan = p.model_dump()
+        plan = p.model_dump(exclude={"draft_revision"})
         plan["review"] = p.review or _default_review(start).isoformat()
         plan["id"] = f"plan-{uuid.uuid4().hex[:8]}"
         plan["created_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -240,7 +299,7 @@ def create_plan(p: PlanIn):
         if p.status == "approved":
             plan["decided_at"] = plan["created_at"]
             plan["execution"] = _execute(plan)
-        saved = I.save_plan(plan)
+        saved = A.save_plan(plan, p.draft_revision) if A.current.get() else I.save_plan(plan)
         if p.status == "approved":
             _record_plan_decision(saved, "approved", p.edits)
             _redraft_notices_async(saved["id"])
@@ -304,10 +363,11 @@ class ApprovePlanIn(BaseModel):
 @app.post("/api/plans/{plan_id}/approve")
 def approve_plan(plan_id: str, a: ApprovePlanIn):
     """Approve a saved draft. Idempotent on request_id; an overlapping approved plan is explained, not duplicated."""
-    with _plan_lock:
+    with _plan_lock, A.plan_write():
         plan = next((x for x in I.load_plans() if x["id"] == plan_id), None)
         if not plan:
             raise HTTPException(404, "unknown plan")
+        A.require_writer(plan["team_id"])
         if plan.get("status") == "approved":
             return {**plan, "duplicate": True, "explanation": "This plan is already approved; nothing changed."}
         same = _same_issue(int(plan["team_id"]), plan.get("kpi", "late_doses"), plan["start"], plan["review"])
@@ -328,7 +388,9 @@ def _record_plan_decision(plan: dict, decision: str, edits: list[dict]) -> None:
     rec = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "who": "manager", "target": "plan", "decision": decision,
            "plan_id": plan["id"], "team_id": plan["team_id"], "kpi": plan.get("kpi"), "start": plan["start"], "review": plan["review"],
            "edits": edits, "investigation_id": plan.get("investigation_id"), "evidence_ids": plan.get("evidence_ids", [])}
-    with open(config.APPROVALS_PATH, "a") as f:
+    if A.current.get():  # PostgreSQL writes the verified actor and revision in the plan transaction.
+        return
+    with open(rehearsal.path(config.APPROVALS_PATH), "a") as f:
         f.write(json.dumps(rec) + "\n")
 
 
@@ -373,7 +435,7 @@ def _execute(plan: dict, derived: bool = False) -> dict:
     if derived:
         rec["derived"] = True
         rec["note"] = "Derived from the plan as saved (approved before the execution record existed). Nothing was sent."
-    elif config.has_key():
+    elif config.has_key() and not A.current.get() and not rehearsal.current.get():
         rec["notices_status"] = "drafting"   # the model rewords the templated notices in the background; see _redraft_notices_async
     return rec
 
@@ -381,7 +443,7 @@ def _execute(plan: dict, derived: bool = False) -> dict:
 def _redraft_notices_async(plan_id: str) -> None:
     """Model mode only: approval stays instant (templated notices); a background thread asks the model to reword them from
     the plan facts and keeps the result only if the check passes."""
-    if not config.has_key():
+    if not config.has_key() or A.current.get() or rehearsal.current.get():
         return
 
     def work():
@@ -414,7 +476,9 @@ def _redraft_notices_async(plan_id: str) -> None:
 def _record_action_event(plan: dict, action: dict, changes: dict, event: str) -> None:
     rec = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "who": "manager", "target": "action", "decision": event,
            "plan_id": plan["id"], "team_id": plan["team_id"], "action_id": action.get("id"), "changes": changes}
-    with open(config.APPROVALS_PATH, "a") as f:
+    if A.current.get():  # PostgreSQL writes the verified actor and revision in the plan transaction.
+        return
+    with open(rehearsal.path(config.APPROVALS_PATH), "a") as f:
         f.write(json.dumps(rec) + "\n")
 
 
@@ -447,10 +511,13 @@ def get_plan(plan_id: str):
 
 
 @app.patch("/api/plans/{plan_id}/actions/{action_id}")
-def patch_action(plan_id: str, action_id: str, a: ActionPatch):
+def patch_action(plan_id: str, action_id: str, a: ActionPatch, expected_revision: int | None = None):
     """Tick, untick, block or edit one task. Every change is recorded with the time (approvals.jsonl, target 'action')."""
-    with _plan_lock:
+    with _plan_lock, A.plan_write():
         plan = _plan_or_404(plan_id)
+        A.require_writer(plan["team_id"])
+        if A.current.get() and expected_revision != plan.get("revision"):
+            raise HTTPException(409,"This plan has changed. Reload to review the latest version.")
         act = next((x for x in plan["actions"] if x["id"] == action_id), None)
         if not act:
             raise HTTPException(404, "unknown action")
@@ -471,11 +538,14 @@ def patch_action(plan_id: str, action_id: str, a: ActionPatch):
 
 
 @app.post("/api/plans/{plan_id}/actions")
-def add_action(plan_id: str, a: Action):
+def add_action(plan_id: str, a: Action, expected_revision: int | None = None):
     """Add a task to an approved plan's checklist. A blank owner goes to the approving nurse manager, or to the plan owner /
     the directory only when the task names their process (agent.default_task_owner)."""
-    with _plan_lock:
+    with _plan_lock, A.plan_write():
         plan = _plan_or_404(plan_id)
+        A.require_writer(plan["team_id"])
+        if A.current.get() and expected_revision != plan.get("revision"):
+            raise HTTPException(409,"This plan has changed. Reload to review the latest version.")
         try:
             date.fromisoformat(a.due)
         except ValueError:
@@ -518,6 +588,9 @@ def regenerate_plan(r: RegenerateIn):
 @app.delete("/api/demo")
 def reset_demo():
     """Between rehearsals: remove plans created in the app, edited unit costs and uploaded operating data."""
+    if session := rehearsal.current.get():
+        session.reset()
+        return {"ok": True}
     for name in ("plans.jsonl", "costs.json", "team_ops_upload.csv"):
         (config.CACHE_DIR / name).unlink(missing_ok=True)
     I.reload()
@@ -544,12 +617,20 @@ def ops_upload_template():
 @app.post("/api/ops-upload")
 async def ops_upload(file: UploadFile):
     try:
-        df = pd.read_csv(io.BytesIO(await file.read()))
+        raw = await file.read(2 * 1024 * 1024 + 1)
+        if len(raw) > 2 * 1024 * 1024:
+            raise ValueError("CSV exceeds 2 MiB")
+        df = pd.read_csv(io.BytesIO(raw))
     except Exception as e:
         raise HTTPException(422, f"Could not read that file as CSV: {e}")
     clean, problems = I.validate_upload(df)
     if problems:
         raise HTTPException(422, {"problems": problems})
+    if ctx := A.current.get():
+        with A.transaction() as conn:
+            key = conn.execute("insert into ff.workspace_files(workspace_id,uploaded_by,kind,filename,content) values(%s,%s,'operating_counts',%s,%s) returning id",(ctx.id,ctx.user,(file.filename or "counts.csv")[:255],clean.to_csv(index=False).encode())).fetchone()[0]
+            conn.execute("update ff.workspace_settings set active_file_id=%s,data_revision=data_revision+1 where workspace_id=%s",(key,ctx.id))
+        return {"active":True,"rows":len(clean),"teams":int(clean.team_id.nunique()),"months":sorted(clean.month.unique().tolist()),"message":"Operating counts saved."}
     config.CACHE_DIR.mkdir(parents=True, exist_ok=True)
     clean.to_csv(I.upload_path(), index=False)
     I.reload()
@@ -558,6 +639,10 @@ async def ops_upload(file: UploadFile):
 
 @app.delete("/api/ops-upload")
 def ops_upload_clear():
+    if ctx := A.current.get():
+        with A.transaction() as conn:
+            conn.execute("update ff.workspace_settings set active_file_id=null,data_revision=data_revision+1 where workspace_id=%s",(ctx.id,))
+        return {"active":False}
     I.upload_path().unlink(missing_ok=True)
     I.reload()
     return {"active": False}
@@ -572,7 +657,12 @@ def plan_result(plan_id: str, as_of: str = I.AS_OF_REVIEW):
     costs = _costs()
     res = I.did_all(plan, as_of, costs)
     # value: the three labelled tiers (measured / projected / hospital scenario); None before the result exists
-    return _jsonable({**res[0], "also": res[1:], "value": I.value_of_plan(plan, as_of, costs, res)})
+    result = _jsonable({**res[0], "also": res[1:], "value": I.value_of_plan(plan, as_of, costs, res)})
+    if ctx := A.current.get():
+        with A.transaction() as conn:
+            conn.execute("""insert into ff.review_snapshots(workspace_id,plan_id,data_revision,as_of,result)
+                values(%s,%s,%s,%s,%s) on conflict do nothing""",(ctx.id,plan_id,ctx.revision,as_of,Jsonb(result)))
+    return result
 
 
 # ------------------------------------------------------------------ business case
@@ -587,7 +677,11 @@ def put_costs(update: dict):
         clean = I.validate_costs(update)
     except ValueError as e:
         raise HTTPException(422, str(e))
-    path = config.CACHE_DIR / "costs.json"
+    if ctx := A.current.get():
+        with A.transaction() as conn:
+            row = conn.execute("update ff.workspace_settings set costs=costs || %s,data_revision=data_revision+1 where workspace_id=%s returning costs",(Jsonb(clean),ctx.id)).fetchone()
+        return {k:{**v,"value":row[0].get(k,v["value"])} for k,v in _costs().items()}
+    path = rehearsal.path(config.CACHE_DIR / "costs.json")
     config.CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cur = json.loads(path.read_text()) if path.exists() else {}
     cur.update(clean)
@@ -597,32 +691,19 @@ def put_costs(update: dict):
 
 @app.delete("/api/costs")
 def reset_costs():
-    (config.CACHE_DIR / "costs.json").unlink(missing_ok=True)
+    if ctx := A.current.get():
+        with A.transaction() as conn:
+            conn.execute("update ff.workspace_settings set costs='{}',data_revision=data_revision+1 where workspace_id=%s",(ctx.id,))
+        return json.loads((config.DATA_DIR / "unit_costs.json").read_text())
+    (rehearsal.path(config.CACHE_DIR / "costs.json")).unlink(missing_ok=True)
     return _costs()
 
 
 @app.get("/api/value")
 def value(headcount: int = 300):
-    """The business case plus, when the research file exists, comparable-software price benchmarks (each row carries its
-    source URL and retrieval date; nothing is typed into the app)."""
-    out = I.value_case(_costs(), headcount)
-    bm = ROOT / "data" / "docs" / "pricing_benchmarks.json"
-    rows = None
-    if bm.exists():
-        try:
-            rows = json.loads(bm.read_text())
-            rows = rows if isinstance(rows, list) else rows.get("benchmarks")
-        except (ValueError, AttributeError):
-            rows = None
-    ph = ROOT / "data" / "docs" / "pricing_hypothesis.json"   # Oct 27 polish: the price hypothesis is data, not a figure typed into the web app
-    pricing = None
-    if ph.exists():
-        try:
-            pricing = json.loads(ph.read_text())
-        except ValueError:
-            pricing = None
-    return {**out, "benchmarks": rows, "pricing": pricing,
-            "benchmarks_note": None if rows else "Benchmark research in progress (Oct 27, 2026): prices of comparable hospital operations software, each with its source, will be listed here."}
+    """The hospital-scale scenario (Settings > Costs and value, Review tier 3). v0.11 pass 1 (Nov 3, 2026): the price
+    hypothesis and the vendor benchmarks left the product for the deck; the research files stay under data/docs."""
+    return I.value_case(_costs(), headcount)
 
 
 # ------------------------------------------------------------------ data sources
@@ -634,7 +715,7 @@ def sources():
     tom = pd.read_csv(d / "team_ops_monthly.csv")
     com = pd.read_csv(d / "comments.csv")
     docs = sorted(p.name for p in config.DOCS_DIR.glob("*")) if config.DOCS_DIR.exists() else []
-    up = _state["db"].uploaded_ops_rows if _state["db"] else 0
+    up = _db().uploaded_ops_rows if rehearsal.current.get() else (_state["db"].uploaded_ops_rows if _state["db"] else 0)
     demo = "demo_csv"  # nothing is connected to a live system; every source here is a synthetic CSV
     return [
         {"id": "survey", "name": "Engagement survey export", "vendor": "Would come from: a Gallup Access export (Q12-style CSV)", "owner": "HR / People analytics",
@@ -675,8 +756,7 @@ def assumptions():
         {"k": "External benchmark", "v": "Assumed data source: Gallup's database norms for similar roles or industries. Unavailable in the demo; the app shows 'unavailable' and computes only an internal norm (comparable teams)", "why": "Class, Oct 8: stating benchmark access as an assumption is acceptable. With a client's Access export it would be read from the export, never estimated."},
         {"k": "Follow-up pulse", "v": "Assumed: a pilot adds a two-month follow-up pulse on the plan's focus item. Not in the demo data", "why": "Class, Oct 8: a two-month follow-up survey may be assumed if stated. The demo's review uses operating data only."},
         {"k": "Retention value (projection)", "v": f"Gallup Q12 meta-analysis, 11th ed. (2024): top-quartile units have {I.GALLUP_TURNOVER_GAP['low']:.0%} (organizations above 40% annual turnover) to {I.GALLUP_TURNOVER_GAP['high']:.0%} (40% or below) lower turnover than bottom-quartile units. Staff RN turnover is {I.TURNOVER_RATE['value']:.1%} (NSI 2026), so the {I.GALLUP_TURNOVER_GAP['applies']:.0%} figure applies; the Review projection uses half of it for a move to the median and all of it for the top quartile", "why": "Correlational, across 183,806 units. The unit's own follow-up pulse is the assumption; the figure is labelled a projection, never measured."},
-        {"k": "Hospital scenario", "v": f"{I.HOSPITAL_HEADCOUNT} nursing and support staff; voluntary turnover falls 1 to 3 points a year; one days-away injury avoided; NSI 2026 cost per RN separation", "why": "Prof. Hall, Oct 21: a credible scenario with the hospital size and time period stated. The slider on Business case changes the size."},
-        {"k": "Pricing benchmark", "v": "33 sourced rows (data/docs/pricing_benchmarks.json, Oct 27, 2026): engagement-survey tools run about $14 to $35 per employee per year in US public contracts; systems of record $15 to $42 per employee per month. The $4,000 per hospital per month hypothesis sits between the two bands", "why": "Prof. Hall, Oct 21: use actual industry pricing and avoid unrealistically low prices. A hypothesis until a pilot."},
+        {"k": "Hospital scenario", "v": f"{I.HOSPITAL_HEADCOUNT} nursing and support staff; voluntary turnover falls 1 to 3 points a year; one days-away injury avoided; NSI 2026 cost per RN separation", "why": "Prof. Hall, Oct 21: a credible scenario with the hospital size and time period stated. The slider on Costs and value changes the size."},
     ], "with_real_data": ["Response counts and rates from Gallup Access exports", "The client's own cost per late dose and per absence day",
                           "Team-to-cost-center mapping from the client's timekeeping system", "12+ months of history for rare events (quits, injuries)"]}
 
@@ -771,8 +851,12 @@ def quality():
                 files.append(str(path.relative_to(ROOT)))
         if secs:
             lat.append({"mode": mode, "n": len(secs), "p50": _pct(secs, 0.5), "p95": _pct(secs, 0.95), "files": files})
-    fb_path = FEEDBACK_PATH
-    fb = [json.loads(l) for l in fb_path.read_text().splitlines() if l.strip()] if fb_path.exists() else []
+    fb_path = rehearsal.path(FEEDBACK_PATH)
+    if A.current.get():
+        with A.transaction() as conn:
+            fb = [row[0] for row in conn.execute("select payload from ff.feedback where payload ? 'useful'")]
+    else:
+        fb = [json.loads(l) for l in fb_path.read_text().splitlines() if l.strip()] if fb_path.exists() else []
     feedback = {"file": str(fb_path.name), "total": len(fb), "useful": sum(1 for x in fb if x.get("useful")),
                 "not_useful": sum(1 for x in fb if not x.get("useful")),
                 "reasons": {r: sum(1 for x in fb if x.get("reason") == r) for r in sorted({x.get("reason") for x in fb if x.get("reason")})},
@@ -805,7 +889,16 @@ def post_feedback(f: FeedbackIn):
     if not f.useful and not f.reason:
         raise HTTPException(422, "say why it was not useful")
     rec = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), **f.model_dump()}
-    with open(FEEDBACK_PATH, "a") as fh:
+    if ctx := A.current.get():
+        with A.transaction() as conn:
+            visible = (conn.execute("select 1 from ff.plans where id=%s",(f.target_id,)).fetchone() if f.target=="plan" else
+                       conn.execute("select 1 from ff.investigations where id=%s",(f.target_id,)).fetchone() if f.target=="investigation" else
+                       A.private_key(f.target_id) in rehearsal.store("answers", _state["results"]) or A.private_key(f.target_id) in rehearsal.store("prepared", _state.get("prepared", {})))
+            if not visible:
+                raise HTTPException(404,"Unknown feedback target.")
+            conn.execute("insert into ff.feedback(workspace_id,user_id,target_kind,target_id,payload) values(%s,%s,%s,%s,%s)",(ctx.id,ctx.user,f.target,f.target_id,Jsonb(rec)))
+        return rec
+    with open(rehearsal.path(FEEDBACK_PATH), "a") as fh:
         fh.write(json.dumps(rec) + "\n")
     return rec
 
@@ -830,7 +923,7 @@ def study(e: StudyIn):
     if e.event.startswith("task") and e.task is None:
         raise HTTPException(422, "task number required")
     rec = {"ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), **e.model_dump(exclude_none=True)}
-    with open(STUDY_PATH, "a") as fh:
+    with open(rehearsal.path(STUDY_PATH), "a") as fh:
         fh.write(json.dumps(rec) + "\n")
     return rec
 
@@ -873,7 +966,6 @@ def _prepared() -> dict:
         return {}
 
 
-_rules_lock = threading.Lock()
 
 
 def _brief_mode(res) -> str:
@@ -883,26 +975,24 @@ def _brief_mode(res) -> str:
 
 @app.post("/api/ask")
 def ask(q: AskIn):
-    if not q.rules and not q.live:
+    if not q.rules and not q.live and A.use_prepared():
         hit = _prepared().get(_norm(q.question))
         if hit:
             rid = uuid.uuid4().hex[:10]
-            _state.setdefault("prepared", {})[rid] = hit["approval"]
+            rehearsal.store("prepared", _state.setdefault("prepared", {}))[A.private_key(rid)] = hit["approval"]
             return {**hit["response"], "id": rid, "prepared": {"generated_at": hit["generated_at"], "model": hit["model"]}}
     t0 = time.time()
     retriever = _retriever()  # build outside the rules switch, so model-mode retrieval keeps its embeddings
     if q.rules:
-        with _rules_lock:  # the v0.5 agent reads config.has_key(); switch it off for this one call
-            real = config.has_key
-            config.has_key = lambda: False
-            try:
-                res = agent.run(q.question, _db(), retriever, fast=True)
-            finally:
-                config.has_key = real
+        handle = config.rules_only.set(True)
+        try:
+            res = agent.run(q.question, _db(), retriever, fast=True)
+        finally:
+            config.rules_only.reset(handle)
     else:
         res = agent.run(q.question, _db(), retriever)
     rid = uuid.uuid4().hex[:10]
-    _state["results"][rid] = res
+    rehearsal.store("answers", _state["results"])[A.private_key(rid)] = res
     return _jsonable({"id": rid, "status": res.status, "question": res.question, "message": res.message,
                       "mode": _brief_mode(res), "seconds": round(time.time() - t0, 1), "notes": res.notes,
                       "grounding": _grounding(res), "trace": _trace(res, retriever), "prepared": None,
@@ -961,13 +1051,20 @@ class ApproveIn(BaseModel):
 
 @app.post("/api/approve")
 def approve(a: ApproveIn):
-    prep = _state.get("prepared", {}).get(a.result_id)
+    if ctx := A.current.get():
+        if A.private_key(a.result_id) not in rehearsal.store("prepared", _state.get("prepared", {})) and A.private_key(a.result_id) not in rehearsal.store("answers", _state["results"]):
+            raise HTTPException(404,"Unknown answer.")
+        rec = {"decision":a.decision,"note":a.note,"target_id":a.result_id,"ts":datetime.now(timezone.utc).isoformat()}
+        with A.transaction() as conn:
+            conn.execute("insert into ff.feedback(workspace_id,user_id,target_kind,target_id,payload) values(%s,%s,'ask',%s,%s)",(ctx.id,ctx.user,a.result_id,Jsonb(rec)))
+        return rec
+    prep = rehearsal.store("prepared", _state.get("prepared", {})).get(A.private_key(a.result_id))
     if prep:  # a prepared answer: record the decision in the same format agent.approve uses
         rec = {"ts": datetime.now(timezone.utc).isoformat(), "who": "reviewer", "decision": a.decision, "note": a.note, **prep, "prepared": True}
-        with open(config.APPROVALS_PATH, "a") as f:
+        with open(rehearsal.path(config.APPROVALS_PATH), "a") as f:
             f.write(json.dumps(rec) + "\n")
         return rec
-    res = _state["results"].get(a.result_id)
+    res = rehearsal.store("answers", _state["results"]).get(A.private_key(a.result_id))
     if not res:
         raise HTTPException(404, "unknown result; ask the question again")
     return _jsonable(agent.approve(res, a.decision, a.note))
@@ -975,13 +1072,19 @@ def approve(a: ApproveIn):
 
 @app.get("/api/review-log")
 def review_log():
+    if A.current.get():
+        with A.transaction() as conn:
+            return [row[0] for row in conn.execute("select payload from ff.feedback where target_kind='ask' and payload ? 'decision' order by created_at desc limit 20")]
     return _jsonable(agent.review_log()[-20:])
 
 
 @app.post("/api/upload")
 async def upload(file: UploadFile):
     try:
-        df = pd.read_csv(io.BytesIO(await file.read()))
+        raw = await file.read(2 * 1024 * 1024 + 1) if rehearsal.current.get() else await file.read()
+        if rehearsal.current.get() and len(raw) > 2 * 1024 * 1024:
+            raise ValueError("CSV exceeds 2 MiB")
+        df = pd.read_csv(io.BytesIO(raw))
         n = _db().add_ops_upload(df)
     except Exception as e:
         raise HTTPException(422, f"could not read that CSV: {e}")
@@ -1024,7 +1127,8 @@ def report(plan_id: str, as_of: str = I.AS_OF_REVIEW, download: bool = False):
         execution = (f"<ul><li><b>Owners assigned:</b> {len(ex.get('assigned', []))} tasks ({', '.join(f'{v} from the {k}' if k != 'manager' else f'{v} chosen by the manager' for k, v in srcs.items())}).</li>"
                      f"<li><b>Review scheduled:</b> {e(ex.get('review_scheduled', {}).get('date', plan['review']))}, in the Due reviews queue.</li>"
                      f"<li><b>KPI watch set:</b> {e(ex.get('kpi_watch', {}).get('kpi_label', ''))} for {e(ex.get('kpi_watch', {}).get('team_label', ''))}, {e(ex.get('kpi_watch', {}).get('cadence', 'monthly'))}, until {e(ex.get('kpi_watch', {}).get('until', plan['review']))}.</li>"
-                     f"<li><b>Owner notices drafted:</b> {len(ex.get('notices', []))}. Nothing is sent by this prototype; the manager sends them.</li></ul>{notices}")
+                     f"<li><b>Owner notices drafted:</b> {len(ex.get('notices', []))}. Nothing is sent by this prototype; the manager sends them.</li></ul>"
+                     f"<details class='notices'><summary>Read owner notice drafts (not included in print)</summary>{notices}</details>")
     else:
         execution = "<p class='muted'>This plan is a draft; nothing happens until a person approves it.</p>"
     worth = ""
@@ -1037,43 +1141,51 @@ def report(plan_id: str, as_of: str = I.AS_OF_REVIEW, download: bool = False):
         val = I.value_of_plan(plan, _check_as_of(as_of), costs, results)
         if val:
             amt = lambda t: f"${t['dollars']:,.0f}" if t["kind"] == "measured" else f"${t['low']:,.0f} to ${t['high']:,.0f}"
+            def value_sources(t):
+                return "; ".join(f"{e(i['label'])}: ${i['value']:,.0f} ({e('client-entered, fictional' if i.get('kind') == 'client_entered' else i['source'].split(',')[0])})"
+                                 for i in t["inputs"] if i.get("kind") in ("sourced", "client_entered"))
+            def value_assumption(t):
+                condition = t.get("condition", "")
+                return e(t["sentence"]) + (f"<br>{e(condition)}" if condition else "") + f"<br><b>Cost inputs:</b> {value_sources(t)}"
             worth = ("<h2>What it is worth</h2><table><tr><th>Tier</th><th>Per year</th><th>Assumption</th></tr>"
-                     + "".join(f"<tr><td><b>{e(t['label'])}</b><br><span class='muted'>{e(t['kind'])}</span></td><td><b>{amt(t)}</b></td><td class='muted'>{e(t['sentence'])}</td></tr>" for t in val["tiers"])
-                     + f"</table><p class='muted'>{e(val['illustrative_reason'])}</p>")
+                     + "".join(f"<tr><td><b>{e(t['label'])}</b><br><span class='muted'>{'annualized' if t['kind'] == 'measured' else e(t['kind'])}</span></td><td><b>{amt(t)}</b></td><td class='muted'>{value_assumption(t)}</td></tr>" for t in val["tiers"])
+                     + f"</table><p class='muted'>{e(val['illustrative_reason'])} These figures are not added together.</p>")
     elif r["status"] == "not_reached":
         result = f"<p>The review is on {e(plan['review'])}: {r['days_to_go']} days to go.</p>"
     else:
         result = f"<p>{e(r.get('reason', 'Not enough follow-up data yet.'))}</p>"
     team = f"{w['team']['site']} {w['team']['team_name']}"
-    doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Friction Finder · {e(team)} · plan and review</title>
+    doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Friction Fixer · {e(team)} · plan and review</title>
 <style>
 body{{font-family:Geist,'Source Sans 3',Calibri,sans-serif;color:#101828;background:#fff;max-width:780px;margin:28px auto;padding:0 20px;font-size:13.5px;line-height:1.45}}
-h1{{font-size:21px;margin:6px 0 2px}} h2{{font-size:14px;margin:18px 0 6px;text-transform:uppercase;letter-spacing:.05em;color:#344054}}
+h1{{font-size:21px;margin:6px 0 2px}} h2{{font-size:14px;margin:18px 0 6px;text-transform:uppercase;letter-spacing:.05em;color:#344054;break-after:avoid}}
 table{{border-collapse:collapse;width:100%}} td,th{{border-bottom:1px solid #E4E7EC;padding:5px 6px;text-align:left;vertical-align:top}} th{{font-size:12px;color:#667085;font-weight:600}}
 .tag{{display:inline-block;background:#E7F6F4;color:#0B6E65;border-radius:6px;padding:2px 8px;font-size:11.5px;font-weight:600}}
 .muted{{color:#667085;font-size:12px}} .box{{border:1px solid #E4E7EC;border-radius:10px;padding:10px 12px;margin-top:6px}} .tick{{font-size:16px;width:22px}} pre{{white-space:pre-wrap;font:inherit;margin:6px 0;color:#344054}}
 .print{{float:right;border:1px solid #D0D5DD;background:#fff;border-radius:8px;padding:6px 10px;font:inherit;cursor:pointer}}
-@media print{{.print{{display:none}} body{{margin:0}} @page{{margin:14mm}}}}
+tr,.box{{break-inside:avoid}} .notices{{margin-top:12px}} summary{{cursor:pointer}}
+@media print{{.print,.notices{{display:none}} body{{margin:0}} .review-section{{break-before:page}} @page{{size:letter;margin:14mm}}}}
 </style></head><body>
 <button class="print" onclick="window.print()">Print / Save as PDF</button>
-<span class="tag">Friction Finder · Lanford Health (fictional) · synthetic data, no patient records</span>
+<span class="tag">Friction Fixer · {e(A.current.get().name if A.current.get() else workspace()["company"])}{" · synthetic demo data, no patient records" if workspace().get("fictional") else ""}</span>
 <h1>{e(team)}: plan and review</h1>
 <div class="muted">{w['team']['shift']} shift · {w['team']['headcount']} people · report as of {e(as_of)}</div>
 <h2>What we found</h2><div class="box">{finding or 'No operating KPI beyond normal variation.'}</div>
 <h2>Obstacle and plan</h2>
 <p><b>Obstacle to test:</b> {e(plan.get('obstacle', ''))}<br><b>Focus item:</b> {e(plan.get('focus', plan['item']))} · <b>KPI to watch:</b> {e(I.KPI_LABELS[kpi])}<br>
 <b>Start:</b> {e(plan['start'])} · <b>Review:</b> {e(plan['review'])} · <b>Status:</b> {e(plan['status'])} (approved by a person)</p>
+<p><b>Plan owner:</b> {e(plan.get('owner') or 'Not assigned')}<br><b>Operational measure:</b> {e(plan.get('measure') or I.KPI_LABELS[kpi])}<br><b>Success criterion:</b> {e(plan.get('success') or 'Not specified')}</p>
 <h2>Checklist · {done} of {len(plan['actions'])} done</h2>
 <table><tr><th></th><th>Task</th><th>Responsible</th><th>Due</th><th>Status</th></tr>{acts}</table>
 <h2>What happened when the plan was approved</h2>{execution}
-<h2>Did it work?</h2>{result}{worth}
+<section class="{'review-section' if r['status'] == 'ok' else ''}"><h2>Did it work?</h2>{result}{worth}
 <h2>Read this before acting on it</h2>
 <ul class="muted"><li>Directional, not causal: another change at the same time could explain the result. The plan owner should confirm what else changed.</li>
 <li>Survey–KPI links are associations across teams, not causes. Teams under 4 people are never shown on their own.</li>
 <li>Lanford Health is fictional and all data is synthetic (unit-level counts, no patient-level data); the follow-up months (Oct–Nov 2026) are synthetic.</li>
-<li>Every number is computed by code from the survey export and operating records. The AI model does not produce numbers.</li></ul>
+<li>Every number is computed by code from the survey export and operating records. The AI model does not produce numbers.</li></ul></section>
 </body></html>"""
-    headers = {"Content-Disposition": f'attachment; filename="friction_finder_{plan_id}.html"'} if download else None
+    headers = {"Content-Disposition": f'attachment; filename="friction_fixer_{plan_id}.html"'} if download else None
     return HTMLResponse(doc, headers=headers)
 
 
@@ -1088,7 +1200,9 @@ if DIST.exists():
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str):
-        f = DIST / path
+        f = (DIST / path).resolve()
+        if not f.is_relative_to(DIST.resolve()):
+            raise HTTPException(404, "Not found")
         if path and f.is_file():
             return FileResponse(f)
         return FileResponse(DIST / "index.html")

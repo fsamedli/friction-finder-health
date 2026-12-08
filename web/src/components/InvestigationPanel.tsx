@@ -62,6 +62,10 @@ function Turn({ inv, onAsk, onPlanned }: { inv: Investigation; onAsk: (q: string
             {inv.check.numbers_total > 0 && <Badge tone={inv.check.passed ? 'ok' : 'warn'}><ShieldCheck size={12} /> {inv.check.numbers_checked} of {inv.check.numbers_total} numbers checked against the evidence</Badge>}
           </div>
           <p className={cx('text-[15px] font-medium leading-snug', model ? 'text-ai-700' : 'text-fg')}>{a.conclusion} <Cites ids={a.evidence_ids} register={reg} /></p>
+          {a.external && <div className="rounded-lg border border-border px-3 py-2 text-[14px]">
+            <div className="flex flex-wrap items-center gap-2"><span className="font-medium">External benchmark</span><EvidenceChip state={a.external.evidence_state} /></div>
+            <p className="mt-1 text-fg-soft">{a.external.text} <Cites ids={a.external.evidence_ids} register={reg} /></p>
+          </div>}
           {inv.fallback && <StateNote kind="fallback" title="Fallback used">{inv.fallback}</StateNote>}
           {a.hypotheses && a.hypotheses.length > 0 && (
             <ol className="space-y-1.5">
@@ -171,7 +175,11 @@ export default function InvestigationPanel({ initial, full = false, teams }: { i
   const [q, setQ] = useState('')
   const alive = useRef(true)
   const end = useRef<HTMLDivElement>(null)
-  useEffect(() => () => { alive.current = false }, [])
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
+  const changeContext = (next: PanelContext) => {
+    if (running) return
+    setCtx(next); setTurns([]); setConv(null); setErr(null); setQ('')
+  }
   const board = useLoad(() => (teams || ctx.site_id == null ? Promise.resolve(null) : api.board(ctx.site_id, ctx.as_of)), [ctx.site_id, ctx.as_of, !!teams])
   const teamList = (teams ?? board.data?.teams ?? []).filter((t) => t.status !== 'rolled_up')
   const teamName = teamList.find((t) => t.team_id === ctx.team_id)?.team_name
@@ -192,7 +200,7 @@ export default function InvestigationPanel({ initial, full = false, teams }: { i
       if (!alive.current) return
       setConv(inv.conversation_id)
       setTurns((t) => [...t, inv])
-      setTimeout(() => end.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50)
+      setTimeout(() => end.current?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'nearest' }), 50)
     } catch (e) {
       setErr({ msg: String((e as Error).message), retry: () => ask(text, fn, live) })
       setQ(text)  // keep what the manager typed
@@ -206,22 +214,22 @@ export default function InvestigationPanel({ initial, full = false, teams }: { i
       <header className="flex items-start justify-between gap-2">
         <div>
           <h2 className="flex items-center gap-2 text-[15px] font-semibold"><Sparkles size={16} className="text-ai" /> Ask about {teamName ?? 'this hospital'}</h2>
-          <p className="text-[12px] text-fg-mute">AI-assisted investigation: {meta?.model ? <>the AI model ({meta.model}) chooses which read-only check runs next, under a budget</> : <>no model key, so a fixed plan per question type chooses the checks</>}; code computes every number; you approve every action.</p>
+          <p className="mt-1 text-[13px] text-fg-mute">Prepared answers are labelled. New questions use {meta?.model ? `the GW model (${meta.model})` : 'rules mode, no model'}. Check the evidence before acting.</p>
         </div>
-        {turns.length > 0 && <button type="button" onClick={() => { setTurns([]); setConv(null) }} className="shrink-0 text-[12px] font-medium text-fg-mute hover:text-fg">New conversation</button>}
+        {turns.length > 0 && <button type="button" disabled={!!running} onClick={() => { setTurns([]); setConv(null) }} className="shrink-0 text-[13px] font-medium text-fg-mute hover:text-fg disabled:opacity-40">New conversation</button>}
       </header>
       <div className="flex flex-wrap items-center gap-1.5 text-[12px]" aria-label="Context">
         <label className="inline-flex items-center gap-1 rounded-full bg-surface px-2 py-0.5 ring-1 ring-border"><span className="text-fg-mute">Hospital</span>
-          <select aria-label="Context: hospital" value={ctx.site_id ?? ''} onChange={(e) => setCtx((c) => ({ ...c, site_id: Number(e.target.value), team_id: null }))} className="bg-transparent font-medium focus:outline-none">
+          <select aria-label="Context: hospital" disabled={!!running} value={ctx.site_id ?? ''} onChange={(e) => changeContext({ ...ctx, site_id: Number(e.target.value), team_id: null })} className="bg-transparent font-medium focus:outline-none disabled:opacity-50">
             {(meta?.sites ?? []).map((s) => <option key={s.site_id} value={s.site_id}>{s.site_name}</option>)}
           </select></label>
         <label className="inline-flex items-center gap-1 rounded-full bg-surface px-2 py-0.5 ring-1 ring-border"><span className="text-fg-mute">Team</span>
-          <select aria-label="Context: team" value={ctx.team_id ?? ''} onChange={(e) => setCtx((c) => ({ ...c, team_id: e.target.value ? Number(e.target.value) : null }))} className="max-w-[130px] bg-transparent font-medium focus:outline-none">
+          <select aria-label="Context: team" disabled={!!running} value={ctx.team_id ?? ''} onChange={(e) => changeContext({ ...ctx, team_id: e.target.value ? Number(e.target.value) : null })} className="max-w-[200px] bg-transparent font-medium focus:outline-none disabled:opacity-50">
             <option value="">Whole hospital</option>
             {teamList.map((t) => <option key={t.team_id} value={t.team_id}>{t.team_name}</option>)}
           </select></label>
         <label className="inline-flex items-center gap-1 rounded-full bg-surface px-2 py-0.5 ring-1 ring-border"><span className="text-fg-mute">As of</span>
-          <select aria-label="Context: as-of date" value={ctx.as_of} onChange={(e) => setCtx((c) => ({ ...c, as_of: e.target.value }))} className="bg-transparent font-medium focus:outline-none">
+          <select aria-label="Context: as-of date" disabled={!!running} value={ctx.as_of} onChange={(e) => changeContext({ ...ctx, as_of: e.target.value })} className="bg-transparent font-medium focus:outline-none disabled:opacity-50">
             <option value={DETECT}>Sept 15, 2026</option><option value={REVIEW}>Nov 30, 2026</option>
           </select></label>
         {finding && finding.status && <span className="rounded-full bg-surface px-2 py-0.5 ring-1 ring-border"><span className="text-fg-mute">Finding</span> <b className="font-medium">{finding.kpi ? `${finding.kpi.replace('_', ' ')}` : ''}{finding.item ? ` · ${finding.item.toUpperCase()}` : ''}</b></span>}
